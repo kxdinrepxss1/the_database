@@ -21,7 +21,7 @@ const env = { SUPABASE_URL: "", SUPABASE_PUBLISHABLE_KEY: "test-key" };
 
 // Minimal stand-in for the Supabase endpoints the client uses, plus a switch
 // for making writes fail so the outbox can be observed holding on to them.
-const backend = { cards: [], snapshots: [], profiles: [], takenHandles: [], patches: [], publicCards: [], publicQueries: [], publicProfiles: [], collectorQueries: [], cardQueries: [], accountDeletes: 0, photoDeletes: [], failDelete: false, reports: [], failReport: false, interests: [], follows: [], followQueries: [], likes: [], likeQueries: [], comments: [], failWrites: false, noSnapshotTable: false, writeAttempts: 0, signCalls: 0 };
+const backend = { cards: [], snapshots: [], profiles: [], takenHandles: [], patches: [], publicCards: [], publicQueries: [], publicProfiles: [], collectorQueries: [], cardQueries: [], accountDeletes: 0, photoDeletes: [], failDelete: false, reports: [], failReport: false, interests: [], follows: [], followQueries: [], likes: [], likeQueries: [], comments: [], failWrites: false, noSnapshotTable: false, writeAttempts: 0, signCalls: 0, sellerSettings: [], sellerQueries: 0, noSellerTable: false };
 const USER = { id: "11111111-1111-4111-8111-111111111111", email: "a@b.c" };
 
 async function supabase(req, url, body) {
@@ -256,6 +256,20 @@ async function supabase(req, url, body) {
       return [201, [row]];
     }
   }
+  if (url.pathname === "/rest/v1/seller_settings") {
+    // What PostgREST says about a table setup.sql has not created yet.
+    if (backend.noSellerTable) return [404, { code: "PGRST205", message: "Could not find the table 'public.seller_settings' in the schema cache" }];
+    if (req.method === "GET") {
+      backend.sellerQueries++;
+      const id = decodeURIComponent((url.search.match(/user_id=eq\.([^&]+)/) || [])[1] || "");
+      return [200, backend.sellerSettings.filter((r) => r.user_id === id)];
+    }
+    if (req.method === "POST") {
+      const row = JSON.parse(body);
+      backend.sellerSettings = backend.sellerSettings.filter((r) => r.user_id !== row.user_id).concat(row);
+      return [201, null];
+    }
+  }
   if (url.pathname === "/rest/v1/cards") {
     if (req.method === "PATCH") {
       const patch = JSON.parse(body);
@@ -296,8 +310,8 @@ function preinstalledChromium() {
   if (!root || !existsSync(root)) return undefined;
   const dir = readdirSync(root).filter((d) => /^chromium-\d+$/.test(d)).sort().pop();
   if (!dir) return undefined;
-  const exe = join(root, dir, "chrome-linux", "chrome");
-  return existsSync(exe) ? exe : undefined;
+  // Newer Chromium builds unpack into chrome-linux64 rather than chrome-linux.
+  return ["chrome-linux", "chrome-linux64"].map((d) => join(root, dir, d, "chrome")).find(existsSync);
 }
 
 const server = createServer(async (req, res) => {
@@ -2662,6 +2676,63 @@ const PUBLIC_ROWS = [
     (await page.locator("#count").textContent()).includes("1"), true);
   check("no errors while loading the collection", errors, []);
   await context.close();
+}
+
+// Seller settings: read only when opened, honest when the table is missing,
+// and saved as fractions while shown as percentages.
+{
+  backend.noSellerTable = true;
+  {
+    const { context, page, errors } = await signedIn("/account");
+    check("seller settings are not fetched until the panel is opened", backend.sellerQueries, 0);
+    await openSection(page, "Seller settings");
+    await page.waitForTimeout(500);
+    check("a project without the table is told to run setup.sql",
+      (await page.locator("#sellerMessage").textContent()).includes("latest supabase/setup.sql"), true);
+    check("no errors when the seller table is missing", errors, []);
+    await context.close();
+  }
+  backend.noSellerTable = false;
+  backend.sellerSettings = [];
+  {
+    const { context, page, errors } = await signedIn("/account");
+    await openSection(page, "Seller settings");
+    await page.waitForTimeout(500);
+    check("the asking-price discount starts at 15%", await page.inputValue('#sellerForm [name="asking_discount"]'), "15");
+    check("with no fee rate the preview asks rather than guesses",
+      (await page.locator("#sellerExample").textContent()).startsWith("Add your fee rate"), true);
+    await page.fill('#sellerForm [name="fee_pct"]', "13.6");
+    await page.fill('#sellerForm [name="fee_fixed"]', "$0.40");
+    await page.fill('#sellerForm [name="ship_cost_raw"]', "0.70");
+    await page.fill('#sellerForm [name="ship_cost_graded"]', "5");
+    await page.fill('#sellerForm [name="target_margin"]', "40%");
+    check("the preview uses the same math as the unit tests",
+      (await page.locator("#sellerExample").textContent()).includes("pay at most $0.29"), true);
+    await page.click('#sellerForm button[type="submit"]');
+    await page.waitForTimeout(500);
+    const saved = backend.sellerSettings[0] || {};
+    check("settings are saved for the signed-in collector", saved.user_id, USER.id);
+    check("percentages are stored as fractions", [saved.fee_pct, saved.target_margin, saved.asking_discount], [0.136, 0.4, 0.15]);
+    check("dollar signs are accepted", saved.fee_fixed, 0.4);
+    check("blank boxes are saved as unknown, not zero", saved.supplies_cost, null);
+    check("the save is confirmed", await page.locator("#sellerMessage").textContent(), "Seller settings saved.");
+
+    await page.fill('#sellerForm [name="fee_pct"]', "abc");
+    await page.click('#sellerForm button[type="submit"]');
+    check("an unreadable box is named instead of saved",
+      await page.locator("#sellerMessage").textContent(), "Check these boxes: eBay fee rate.");
+    check("and nothing was overwritten", backend.sellerSettings[0].fee_pct, 0.136);
+    check("no errors while editing seller settings", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page } = await signedIn("/account");
+    await openSection(page, "Seller settings");
+    await page.waitForTimeout(500);
+    check("saved settings come back as percentages", await page.inputValue('#sellerForm [name="fee_pct"]'), "13.6");
+    check("and dollars", await page.inputValue('#sellerForm [name="fee_fixed"]'), "0.40");
+    await context.close();
+  }
 }
 
 await browser.close();

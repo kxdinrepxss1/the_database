@@ -178,7 +178,16 @@ check("the reset form is not on the account page",
 check("the account section no longer claims the reset page's class",
   (accountHtml.match(/class="account-page/g) || []).length, 1);
 check("the account page is built from collapsible sections",
-  (accountHtml.match(/class="account-section"/g) || []).length, 5);
+  (accountHtml.match(/class="account-section"/g) || []).length, 6);
+check("seller settings is one of them",
+  /<details class="account-section" id="sellerSection"><summary>Seller settings/.test(accountHtml), true);
+// The client script sits inside a template literal, where "\s" silently
+// becomes "s". The settings form strips "$", "%", commas and spaces; if the
+// escape were lost it would strip the letter s instead and keep the spaces.
+check("the seller form's number cleanup survives the template literal",
+  accountHtml.includes("replace(/[$%,\\s]/g,'')"), true);
+check("the page carries the same maxBuy the unit tests run",
+  accountHtml.includes("function maxBuy(sale, settings, graded)"), true);
 check("every section is closed by default",
   /<details class="account-section" open/.test(accountHtml), false);
 
