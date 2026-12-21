@@ -187,7 +187,7 @@ check("seller settings is one of them",
 check("the seller form's number cleanup survives the template literal",
   accountHtml.includes("replace(/[$%,\\s]/g,'')"), true);
 check("the page carries the same maxBuy the unit tests run",
-  accountHtml.includes("function maxBuy(sale, settings, graded)"), true);
+  accountHtml.includes("function maxBuy(sale, settings, graded, options)"), true);
 check("every section is closed by default",
   /<details class="account-section" open/.test(accountHtml), false);
 

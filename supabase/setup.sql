@@ -919,6 +919,22 @@ create table if not exists public.seller_settings (
   updated_at timestamptz not null default now()
 );
 
+-- How eBay actually charges: the final value fee and the Promoted Listings fee
+-- are both a share of the whole order (card + shipping the buyer paid + sales
+-- tax), the fixed fee steps up once an order passes $10, and buyers pay for
+-- shipping while the seller buys the label. Without these the buy price is
+-- wrong in the seller's favour, which is the expensive direction to be wrong.
+alter table public.seller_settings add column if not exists ad_rate numeric(6,4)
+  check (ad_rate is null or ad_rate between 0 and 1);
+alter table public.seller_settings add column if not exists fee_fixed_high numeric(8,2)
+  check (fee_fixed_high is null or fee_fixed_high >= 0);
+alter table public.seller_settings add column if not exists tax_rate numeric(6,4)
+  check (tax_rate is null or tax_rate between 0 and 0.5);
+alter table public.seller_settings add column if not exists ship_charge_raw numeric(8,2)
+  check (ship_charge_raw is null or ship_charge_raw >= 0);
+alter table public.seller_settings add column if not exists ship_charge_graded numeric(8,2)
+  check (ship_charge_graded is null or ship_charge_graded >= 0);
+
 -- What a comps lookup found, kept so a repeat lookup can skip the network and
 -- so price history accumulates. basis says what the numbers are: asking prices
 -- run higher than sale prices and are never treated as the same thing.
@@ -1182,7 +1198,9 @@ begin
       ('cards','batch_id'), ('cards','serial_number'), ('cards','is_rookie'),
       ('cards','is_auto'), ('cards','manufacturer'), ('cards','cert_number'),
       ('card_batches','total_cost'), ('seller_settings','fee_pct'),
-      ('seller_settings','target_margin'), ('comps_snapshots','basis'),
+      ('seller_settings','target_margin'), ('seller_settings','ad_rate'),
+      ('seller_settings','tax_rate'), ('seller_settings','ship_charge_raw'),
+      ('comps_snapshots','basis'),
       ('listing_drafts','specifics'), ('listing_drafts','export_id'),
       ('listing_exports','card_count'), ('show_lookups','max_buy')
     ) as t(relname, colname)
