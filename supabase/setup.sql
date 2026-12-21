@@ -18,7 +18,13 @@ begin
       ('collector_profiles','user_id'),
       ('collection_snapshots','user_id'),
       ('scan_events','user_id'),
-      ('error_events','user_id')
+      ('error_events','user_id'),
+      ('card_batches','user_id'),
+      ('seller_settings','user_id'),
+      ('comps_snapshots','user_id'),
+      ('listing_exports','user_id'),
+      ('listing_drafts','user_id'),
+      ('show_lookups','user_id')
     ) as t(relname, keycol)
   loop
     if to_regclass('public.' || rec.relname) is not null
@@ -831,6 +837,222 @@ using (
 );
 
 -- ---------------------------------------------------------------------------
+-- Selling: batches, seller settings, comps, listing drafts and show lookups.
+--
+-- Inventory lives in public.cards like everything else, marked with
+-- collection_status = 'Inventory' and moved along listing_status
+-- (not_listed -> draft -> exported -> listed -> sold). The tables below hang
+-- off it.
+--
+-- Every one of them is private to its owner, with no public read of any kind:
+-- what somebody paid, what they will pay at a show and what they plan to list
+-- at is a seller's whole margin.
+--
+-- Links between these tables go through (id, user_id) pairs rather than id
+-- alone. A plain foreign key is checked without row-level security, so a
+-- collector who learned another collector's card id could otherwise hang a
+-- draft or a comps record off it. Matching on the owner too makes that
+-- impossible rather than merely unlikely.
+-- ---------------------------------------------------------------------------
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'cards_id_user_key') then
+    alter table public.cards add constraint cards_id_user_key unique (id, user_id);
+  end if;
+end $$;
+
+-- A buying trip: "Saturday show, 150 cards, $300". Its total cost is spread
+-- over its cards so each one carries a real cost basis.
+create table if not exists public.card_batches (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null check (char_length(btrim(name)) between 1 and 80),
+  purchased_on date,
+  total_cost numeric(12,2) check (total_cost is null or total_cost >= 0),
+  notes text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint card_batches_id_user_key unique (id, user_id)
+);
+
+create index if not exists card_batches_user_idx on public.card_batches (user_id, created_at desc);
+
+-- Fields an eBay listing asks for that the collection never needed. The
+-- scanner already returns a serial number; until now it was written into notes.
+alter table public.cards add column if not exists batch_id uuid;
+alter table public.cards add column if not exists serial_number text;
+alter table public.cards add column if not exists is_rookie boolean not null default false;
+alter table public.cards add column if not exists is_auto boolean not null default false;
+alter table public.cards add column if not exists manufacturer text;
+alter table public.cards add column if not exists cert_number text;
+
+-- Deleting a batch keeps its cards and only forgets which batch they came
+-- from. "set null (batch_id)" names the column, so user_id is left alone.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'cards_batch_fk') then
+    alter table public.cards add constraint cards_batch_fk
+      foreign key (batch_id, user_id) references public.card_batches (id, user_id)
+      on delete set null (batch_id);
+  end if;
+end $$;
+
+create index if not exists cards_user_batch_idx on public.cards (user_id, batch_id) where batch_id is not null;
+
+-- One row per seller. Every number is optional: the app asks for them rather
+-- than guessing, because a wrong fee rate silently produces wrong buy prices.
+create table if not exists public.seller_settings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  fee_pct numeric(6,4) check (fee_pct is null or fee_pct between 0 and 1),
+  fee_fixed numeric(8,2) check (fee_fixed is null or fee_fixed >= 0),
+  ship_cost_raw numeric(8,2) check (ship_cost_raw is null or ship_cost_raw >= 0),
+  ship_cost_graded numeric(8,2) check (ship_cost_graded is null or ship_cost_graded >= 0),
+  supplies_cost numeric(8,2) check (supplies_cost is null or supplies_cost >= 0),
+  target_margin numeric(6,4) check (target_margin is null or target_margin between 0 and 5),
+  margin_basis text not null default 'sale' check (margin_basis in ('sale', 'cost')),
+  asking_discount numeric(6,4) not null default 0.15 check (asking_discount between 0 and 0.9),
+  item_location text,
+  postal_code text,
+  shipping_policy text,
+  return_policy text,
+  payment_policy text,
+  description_template text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- What a comps lookup found, kept so a repeat lookup can skip the network and
+-- so price history accumulates. basis says what the numbers are: asking prices
+-- run higher than sale prices and are never treated as the same thing.
+create table if not exists public.comps_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  card_id uuid,
+  card_key text not null,
+  provider text not null,
+  basis text not null check (basis in ('sold', 'asking', 'manual')),
+  query text,
+  n integer not null default 0 check (n >= 0),
+  median numeric(12,2),
+  low numeric(12,2),
+  high numeric(12,2),
+  samples jsonb not null default '[]'::jsonb,
+  fetched_at timestamptz not null default now(),
+  constraint comps_snapshots_id_user_key unique (id, user_id),
+  constraint comps_snapshots_card_fk foreign key (card_id, user_id)
+    references public.cards (id, user_id) on delete set null (card_id)
+);
+
+create index if not exists comps_snapshots_lookup_idx
+  on public.comps_snapshots (user_id, card_key, fetched_at desc);
+
+-- One CSV handed to eBay. Drafts point at the export they went out in, so the
+-- same card is never uploaded twice by accident.
+create table if not exists public.listing_exports (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  card_count integer not null default 0 check (card_count >= 0),
+  created_at timestamptz not null default now(),
+  constraint listing_exports_id_user_key unique (id, user_id)
+);
+
+-- One editable eBay draft per card. Condition and its descriptors are separate
+-- columns because eBay requires them for trading-card singles and validates
+-- them apart from the item specifics.
+create table if not exists public.listing_drafts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  card_id uuid not null,
+  title text check (title is null or char_length(title) <= 80),
+  description text,
+  condition text check (condition is null or condition in ('Graded', 'Ungraded')),
+  cd_grader text,
+  cd_grade text,
+  cd_cert_number text,
+  cd_card_condition text,
+  specifics jsonb not null default '{}'::jsonb,
+  price numeric(12,2) check (price is null or price >= 0),
+  price_basis text,
+  snapshot_id uuid,
+  status text not null default 'draft' check (status in ('draft', 'ready', 'exported')),
+  export_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint listing_drafts_card_key unique (user_id, card_id),
+  constraint listing_drafts_card_fk foreign key (card_id, user_id)
+    references public.cards (id, user_id) on delete cascade,
+  constraint listing_drafts_snapshot_fk foreign key (snapshot_id, user_id)
+    references public.comps_snapshots (id, user_id) on delete set null (snapshot_id),
+  constraint listing_drafts_export_fk foreign key (export_id, user_id)
+    references public.listing_exports (id, user_id) on delete set null (export_id)
+);
+
+create index if not exists listing_drafts_user_status_idx on public.listing_drafts (user_id, status);
+
+-- One snap at a card show. "Bought" links it to the card it became, in that
+-- day's batch, which is how a show feeds straight into listing.
+create table if not exists public.show_lookups (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  batch_id uuid,
+  card jsonb not null default '{}'::jsonb,
+  snapshot_id uuid,
+  est_sale numeric(12,2),
+  max_buy numeric(12,2),
+  decision text not null default 'pending' check (decision in ('pending', 'bought', 'passed')),
+  price_paid numeric(12,2) check (price_paid is null or price_paid >= 0),
+  card_id uuid,
+  photo_path text,
+  created_at timestamptz not null default now(),
+  constraint show_lookups_batch_fk foreign key (batch_id, user_id)
+    references public.card_batches (id, user_id) on delete set null (batch_id),
+  constraint show_lookups_snapshot_fk foreign key (snapshot_id, user_id)
+    references public.comps_snapshots (id, user_id) on delete set null (snapshot_id),
+  constraint show_lookups_card_fk foreign key (card_id, user_id)
+    references public.cards (id, user_id) on delete set null (card_id)
+);
+
+create index if not exists show_lookups_user_idx on public.show_lookups (user_id, created_at desc);
+
+drop trigger if exists card_batches_touch_updated_at on public.card_batches;
+create trigger card_batches_touch_updated_at
+before update on public.card_batches
+for each row execute function public.touch_updated_at();
+
+drop trigger if exists seller_settings_touch_updated_at on public.seller_settings;
+create trigger seller_settings_touch_updated_at
+before update on public.seller_settings
+for each row execute function public.touch_updated_at();
+
+drop trigger if exists listing_drafts_touch_updated_at on public.listing_drafts;
+create trigger listing_drafts_touch_updated_at
+before update on public.listing_drafts
+for each row execute function public.touch_updated_at();
+
+-- One owner-only rule per table, covering every command: read, add, change
+-- and remove your own rows, and nothing else. No anon grant anywhere.
+do $$
+declare
+  t text;
+  rule text;
+begin
+  foreach t in array array['card_batches','seller_settings','comps_snapshots',
+                           'listing_exports','listing_drafts','show_lookups']
+  loop
+    rule := 'Sellers manage their own ' || replace(t, '_', ' ');
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists %I on public.%I', rule, t);
+    execute format(
+      'create policy %I on public.%I for all using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id)',
+      rule, t);
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+      execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+      execute format('revoke all on public.%I from anon', t);
+    end if;
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Removing policies this script did not write.
 --
 -- Row-level security policies are OR'd together, not AND'd. One extra policy
@@ -859,7 +1081,9 @@ begin
          and p.tablename in ('cards','collector_profiles','scan_events',
                              'collection_snapshots','error_events','reports',
                              'collector_interests','collector_follows',
-                             'card_likes','card_comments'))
+                             'card_likes','card_comments',
+                             'card_batches','seller_settings','comps_snapshots',
+                             'listing_exports','listing_drafts','show_lookups'))
         or (p.schemaname = 'storage' and p.tablename = 'objects'
             and coalesce(p.qual, '') || coalesce(p.with_check, '') like '%card-photos%')
       )
@@ -897,7 +1121,13 @@ begin
         'Collectors can read their card photos',
         'Collectors can upload their card photos',
         'Collectors can update their card photos',
-        'Collectors can delete their card photos'
+        'Collectors can delete their card photos',
+        'Sellers manage their own card batches',
+        'Sellers manage their own seller settings',
+        'Sellers manage their own comps snapshots',
+        'Sellers manage their own listing exports',
+        'Sellers manage their own listing drafts',
+        'Sellers manage their own show lookups'
       )
   loop
     execute format('drop policy %I on %I.%I', rec.policyname, rec.schemaname, rec.tablename);
@@ -948,7 +1178,13 @@ begin
       ('card_comments','card_id'), ('card_comments','body'),
       ('card_like_counts','likes'), ('card_comment_feed','handle'),
       ('public_cards','handle'), ('public_cards','player'), ('public_cards','current_value'),
-      ('public_cards','front_image_path')
+      ('public_cards','front_image_path'),
+      ('cards','batch_id'), ('cards','serial_number'), ('cards','is_rookie'),
+      ('cards','is_auto'), ('cards','manufacturer'), ('cards','cert_number'),
+      ('card_batches','total_cost'), ('seller_settings','fee_pct'),
+      ('seller_settings','target_margin'), ('comps_snapshots','basis'),
+      ('listing_drafts','specifics'), ('listing_drafts','export_id'),
+      ('listing_exports','card_count'), ('show_lookups','max_buy')
     ) as t(relname, colname)
   loop
     if not exists (
@@ -962,7 +1198,8 @@ begin
   -- The privacy rules, checked against the real database rather than assumed.
   for rec in
     select unnest(array['storage_container','storage_section','storage_slot','storage_location',
-                        'purchase_price','purchase_date','notes','user_id','collection_status']) as colname
+                        'purchase_price','purchase_date','notes','user_id','collection_status',
+                        'batch_id','cert_number']) as colname
   loop
     if exists (
       select 1 from information_schema.columns
@@ -1015,13 +1252,29 @@ begin
     problems := problems || 'missing storage policy: Anyone can read photos of shared cards';
   end if;
 
+  -- The selling tables have no public side at all. A grant to anon would not
+  -- expose rows by itself, but nothing should ever need one, so its presence
+  -- means something has been changed by hand.
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    for rec in
+      select unnest(array['card_batches','seller_settings','comps_snapshots',
+                          'listing_exports','listing_drafts','show_lookups']) as relname
+    loop
+      if has_table_privilege('anon', 'public.' || rec.relname, 'select') then
+        problems := problems || format('anon must not be able to read public.%s', rec.relname);
+      end if;
+    end loop;
+  end if;
+
   -- Policies only apply where row-level security is switched on. With it off
   -- the table is simply open, and every rule above becomes decoration.
   for rec in
     select unnest(array['cards','collector_profiles','scan_events',
                         'collection_snapshots','error_events','reports',
                         'collector_interests','collector_follows',
-                        'card_likes','card_comments']) as relname
+                        'card_likes','card_comments',
+                        'card_batches','seller_settings','comps_snapshots',
+                        'listing_exports','listing_drafts','show_lookups']) as relname
   loop
     if not exists (
       select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
