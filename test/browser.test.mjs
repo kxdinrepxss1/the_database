@@ -2700,28 +2700,37 @@ const PUBLIC_ROWS = [
     await page.waitForTimeout(500);
     check("the asking-price discount starts at 15%", await page.inputValue('#sellerForm [name="asking_discount"]'), "15");
     check("with no fee rate the preview asks rather than guesses",
-      (await page.locator("#sellerExample").textContent()).startsWith("Add your fee rate"), true);
-    await page.fill('#sellerForm [name="fee_pct"]', "13.6");
-    await page.fill('#sellerForm [name="fee_fixed"]', "$0.40");
-    await page.fill('#sellerForm [name="ship_cost_raw"]', "0.70");
-    await page.fill('#sellerForm [name="ship_cost_graded"]', "5");
-    await page.fill('#sellerForm [name="target_margin"]', "40%");
-    check("the preview uses the same math as the unit tests",
-      (await page.locator("#sellerExample").textContent()).includes("pay at most $0.29"), true);
+      (await page.locator("#sellerExample").textContent()).startsWith("Add your final value fee"), true);
+    await page.fill('#sellerForm [name="fee_pct"]', "13.25");
+    await page.fill('#sellerForm [name="ad_rate"]', "13%");
+    await page.fill('#sellerForm [name="fee_fixed"]', "$0.30");
+    await page.fill('#sellerForm [name="fee_fixed_high"]', "0.40");
+    await page.fill('#sellerForm [name="tax_rate"]', "7");
+    await page.fill('#sellerForm [name="ship_charge_raw"]', "1.36");
+    await page.fill('#sellerForm [name="ship_cost_raw"]', "1.36");
+    await page.fill('#sellerForm [name="ship_charge_graded"]', "6");
+    await page.fill('#sellerForm [name="ship_cost_graded"]', "5.80");
+    await page.fill('#sellerForm [name="supplies_cost"]', "0.21");
+    await page.fill('#sellerForm [name="target_margin"]', "20%");
+    const example = await page.locator("#sellerExample").textContent();
+    check("the preview uses the same math as the unit tests", example.includes("pay at most $0.66"), true);
+    check("and shows the price without Promoted Listings", example.includes("worth up to $1.27"), true);
     await page.click('#sellerForm button[type="submit"]');
     await page.waitForTimeout(500);
     const saved = backend.sellerSettings[0] || {};
     check("settings are saved for the signed-in collector", saved.user_id, USER.id);
-    check("percentages are stored as fractions", [saved.fee_pct, saved.target_margin, saved.asking_discount], [0.136, 0.4, 0.15]);
-    check("dollar signs are accepted", saved.fee_fixed, 0.4);
-    check("blank boxes are saved as unknown, not zero", saved.supplies_cost, null);
+    check("percentages are stored as fractions",
+      [saved.fee_pct, saved.ad_rate, saved.tax_rate, saved.target_margin, saved.asking_discount], [0.1325, 0.13, 0.07, 0.2, 0.15]);
+    check("dollar signs are accepted", saved.fee_fixed, 0.3);
+    check("what the buyer pays for shipping is saved apart from the label",
+      [saved.ship_charge_raw, saved.ship_cost_raw, saved.ship_charge_graded, saved.ship_cost_graded], [1.36, 1.36, 6, 5.8]);
     check("the save is confirmed", await page.locator("#sellerMessage").textContent(), "Seller settings saved.");
 
     await page.fill('#sellerForm [name="fee_pct"]', "abc");
     await page.click('#sellerForm button[type="submit"]');
     check("an unreadable box is named instead of saved",
-      await page.locator("#sellerMessage").textContent(), "Check these boxes: eBay fee rate.");
-    check("and nothing was overwritten", backend.sellerSettings[0].fee_pct, 0.136);
+      await page.locator("#sellerMessage").textContent(), "Check these boxes: final value fee.");
+    check("and nothing was overwritten", backend.sellerSettings[0].fee_pct, 0.1325);
     check("no errors while editing seller settings", errors, []);
     await context.close();
   }
@@ -2729,8 +2738,8 @@ const PUBLIC_ROWS = [
     const { context, page } = await signedIn("/account");
     await openSection(page, "Seller settings");
     await page.waitForTimeout(500);
-    check("saved settings come back as percentages", await page.inputValue('#sellerForm [name="fee_pct"]'), "13.6");
-    check("and dollars", await page.inputValue('#sellerForm [name="fee_fixed"]'), "0.40");
+    check("saved settings come back as percentages", await page.inputValue('#sellerForm [name="fee_pct"]'), "13.25");
+    check("and dollars", await page.inputValue('#sellerForm [name="ship_cost_graded"]'), "5.80");
     await context.close();
   }
 }
