@@ -213,6 +213,13 @@ async function supabase(req, url, body) {
     }
     return [200, rows];
   }
+  if (url.pathname === "/rest/v1/collector_profiles" && req.method === "PATCH") {
+    const id = decodeURIComponent((url.search.match(/user_id=eq\.([^&]+)/) || [])[1] || "");
+    const patch = JSON.parse(body);
+    backend.profiles = backend.profiles.map((p) => (p.user_id === id ? { ...p, ...patch } : p));
+    backend.profilePatches = (backend.profilePatches || []).concat([{ id, patch }]);
+    return [204, null];
+  }
   if (url.pathname === "/rest/v1/collector_profiles") {
     if (req.method === "GET") {
       if (url.search.includes("is_public=eq.true")) {
@@ -255,6 +262,10 @@ async function supabase(req, url, body) {
       backend.profiles = backend.profiles.filter((p) => p.user_id !== row.user_id).concat(row);
       return [201, [row]];
     }
+  }
+  if (url.pathname === "/rest/v1/public_profiles") {
+    const handle = decodeURIComponent((url.search.match(/handle=eq\.([^&]+)/) || [])[1] || "");
+    return [200, (backend.publicProfiles || []).filter((p) => p.handle === handle)];
   }
   if (url.pathname === "/rest/v1/seller_settings") {
     // What PostgREST says about a table setup.sql has not created yet.
@@ -1139,12 +1150,12 @@ const PUBLIC_ROWS = [
   check("the collector is named",
     (await page.locator("#showcaseName").textContent()).trim(), "Kadin R");
   check("the count is shown",
-    (await page.locator("#showcaseMeta").textContent()).includes("2 shared cards"), true);
+    (await page.locator("#profileStats").textContent()).includes("2 cards"), true);
   check("with a real display name, the handle is shown underneath",
     (await page.locator("#showcaseMeta").textContent()).includes("@kadin"), true);
   check("card numbers are labelled as card numbers",
-    await page.evaluate(() => [...document.querySelectorAll("#showcaseGrid .meta span:last-child")].map((s) => s.textContent)),
-    ["#2", "#1"]);
+    await page.evaluate(() => [...document.querySelectorAll("#showcaseGrid .tile-foot span")].map((s) => s.textContent)),
+    ["#2 · Raw", "#1 · PSA 9"]);
 
   // Defence in depth: even when the backend hands over fields the real view
   // would never return, the client must not render them. Checking the whole
@@ -2778,7 +2789,7 @@ const PUBLIC_ROWS = [
     await page.waitForTimeout(500);
     check("with no display name the handle is the title", (await page.locator("#showcaseName").textContent()).trim(), "@trycecards");
     check("and is not repeated underneath", (await page.locator("#showcaseMeta").textContent()).includes("@trycecards"), false);
-    check("a bare card number gets its #", await page.locator("#showcaseGrid .meta span:last-child").first().textContent(), "#277");
+    check("a bare card number gets its #", await page.locator("#showcaseGrid .tile-foot span").first().textContent(), "#277 · PSA 10");
     check("a visitor can report somebody else's collection", await page.locator("#reportCollection").isVisible(), true);
     check("no errors on a handle-only showcase", errors, []);
     await context.close();
@@ -2805,6 +2816,86 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   backend.profiles = [];
+}
+
+// The redesigned profile page: header, stats, pins, filters, for-sale badges,
+// and the owner's own tools.
+{
+  const mk = (n, extra) => ({ id: "cccccccc-9999-4999-8999-99999999999" + n, handle: "carol", display_name: "Carol C",
+    player: "Player " + n, year: 2024, sport: "Baseball", card_set: "Set", card_number: String(n), team: "Royals",
+    parallel: "Base", grade: "Raw", quantity: 1, current_value: 10 * n, created_at: "2026-08-0" + n + "T00:00:00Z", ...extra });
+  backend.publicCards = [
+    mk(1, { for_sale: true }), mk(2, { grade: "PSA 10" }), mk(3, { sport: "Football", team: "Chiefs" }), mk(4, {}),
+  ];
+  backend.publicProfiles = [{ handle: "carol", display_name: "Carol C", bio: "Chasing Royals autos.",
+    favorite_teams: ["Royals", "Chiefs"], pinned_card_ids: ["cccccccc-9999-4999-8999-999999999992"], show_values: true }];
+  {
+    const { context, page, errors } = await open("/c/carol");
+    await page.waitForSelector("#showcaseGrid .catalog-card");
+    check("the header shows initials", (await page.locator("#profileAvatar").textContent()).trim(), "CC");
+    check("the bio", (await page.locator("#profileBio").textContent()).trim(), "Chasing Royals autos.");
+    check("and the favorite teams", await page.locator("#profileTeams .chip").allTextContents(), ["Royals", "Chiefs"]);
+    const stats = await page.locator("#profileStats").textContent();
+    check("stats count shared, for sale and graded", ["4 cards", "FOR SALE1", "GRADED1"].every((s) => stats.includes(s)), true);
+    check("and the value of what is priced", stats.includes("$100.00"), true);
+    check("the pinned card leads the page",
+      await page.locator("#pinnedGrid h3").allTextContents(), ["Player 2"]);
+    check("a for-sale card is badged", await page.locator("#showcaseGrid .sale-badge").count(), 1);
+    check("filters offer only what applies, with a sport each when there are two",
+      await page.locator("#showcaseFilters .filter-pill").allTextContents(),
+      ["All 4", "For sale 1", "Graded 1", "Baseball 3", "Football 1"]);
+    await page.click('[data-filter="sale"]');
+    check("For sale filters the grid", await page.locator("#showcaseGrid h3").allTextContents(), ["Player 1"]);
+    await page.click('[data-filter="sport:Football"]');
+    check("a sport filters the grid", await page.locator("#showcaseGrid h3").allTextContents(), ["Player 3"]);
+    check("a visitor gets no pin buttons", await page.locator(".pin-toggle").count(), 0);
+    check("nor the owner's edit button", await page.locator("#profileEdit").isVisible(), false);
+    check("no errors on the redesigned page", errors, []);
+    await context.close();
+  }
+  backend.profiles = [{ user_id: USER.id, handle: "carol", display_name: "Carol C", is_public: true, is_listed: true,
+    pinned_card_ids: ["cccccccc-9999-4999-8999-999999999992"] }];
+  backend.profilePatches = [];
+  {
+    const { context, page, errors } = await signedIn("/c/carol");
+    await page.waitForSelector("#showcaseGrid .pin-toggle");
+    check("the owner can edit the profile", await page.locator("#profileEdit").isVisible(), true);
+    check("and copy the link", await page.locator("#profileCopy").isVisible(), true);
+    check("the pinned card shows Unpin",
+      await page.locator('#showcaseGrid [data-pin="cccccccc-9999-4999-8999-999999999992"]').textContent(), "Unpin");
+    await page.click('#showcaseGrid [data-pin="cccccccc-9999-4999-8999-999999999991"]');
+    await page.waitForTimeout(400);
+    check("pinning saves the new order", backend.profilePatches.at(-1).patch.pinned_card_ids,
+      ["cccccccc-9999-4999-8999-999999999992", "cccccccc-9999-4999-8999-999999999991"]);
+    check("for the signed-in collector only", backend.profilePatches.at(-1).id, USER.id);
+    check("and the showcase row updates", await page.locator("#pinnedGrid h3").allTextContents(), ["Player 2", "Player 1"]);
+    await page.click('#showcaseGrid [data-pin="cccccccc-9999-4999-8999-999999999993"]');
+    await page.waitForTimeout(300);
+    await page.click('#showcaseGrid [data-pin="cccccccc-9999-4999-8999-999999999994"]');
+    await page.waitForTimeout(300);
+    check("a fourth pin is refused with a reason",
+      (await page.locator("#pinMessage").textContent()).includes("up to 3"), true);
+    check("and is not saved", backend.profilePatches.at(-1).patch.pinned_card_ids.length, 3);
+    check("no errors pinning", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await signedIn("/account#showcase");
+    await page.waitForTimeout(800);
+    check("Edit profile opens the showcase settings", await page.evaluate(() => document.getElementById("showcaseSection").open), true);
+    await page.fill("#shareBio", "Royals forever");
+    await page.fill("#shareTeams", "Royals, chiefs , royals, A, B, C, D");
+    await page.check("#shareForSale");
+    await page.click("#saveShare");
+    await page.waitForTimeout(500);
+    const saved = backend.profiles.find((p) => p.user_id === USER.id);
+    check("the bio is saved", saved.bio, "Royals forever");
+    check("teams are trimmed, de-duplicated and capped at five", saved.favorite_teams, ["Royals", "chiefs", "A", "B", "C"]);
+    check("showing for-sale cards is its own opt-in", saved.show_for_sale, true);
+    check("no errors saving the profile", errors, []);
+    await context.close();
+  }
+  backend.profiles = []; backend.publicProfiles = [];
 }
 
 await browser.close();

@@ -42,6 +42,7 @@ run supabase/tests/policies.test.sql
 run supabase/tests/sharing.test.sql
 run supabase/tests/rogue-policy.test.sql
 run supabase/tests/seller.test.sql
+run supabase/tests/profile.test.sql
 
 if grep -q "FAIL" "$output"; then
   echo
