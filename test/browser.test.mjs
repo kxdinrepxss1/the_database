@@ -380,7 +380,7 @@ async function open(route) {
 }
 
 // Every route must load clean.
-for (const route of ["/", "/collection", "/account", "/reset-password"]) {
+for (const route of ["/", "/collection", "/account", "/settings", "/reset-password"]) {
   const { context, page, errors } = await open(route);
   check(`${route} loads without errors`, errors, []);
   await context.close();
@@ -802,7 +802,7 @@ const queued = (page) => page.evaluate(() =>
 
   check("cards still load without the snapshots table",
     await page.locator(".catalog-card").count(), 1);
-  await page.goto(origin + "/account");
+  await page.goto(origin + "/settings");
   await page.waitForTimeout(800);
   check("no alarming sync message about the collection",
     (await page.locator("#syncMessage").textContent()).trim(), "");
@@ -846,7 +846,7 @@ const queued = (page) => page.evaluate(() =>
 
   // Revisiting must reuse the cache rather than re-signing everything.
   const before = backend.signCalls;
-  await page.goto(origin + "/account");
+  await page.goto(origin + "/settings");
   await page.waitForTimeout(900);
   check("navigating does not re-sign photos", backend.signCalls - before, 0);
   await context.close();
@@ -935,7 +935,7 @@ const queued = (page) => page.evaluate(() =>
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e.message)));
-  await page.goto(origin + "/account");
+  await page.goto(origin + "/settings");
   await page.waitForTimeout(800);
 
   // Nothing is shared until it is asked for.
@@ -1727,7 +1727,7 @@ const PUBLIC_ROWS = [
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e.message)));
-  await page.goto(origin + "/account");
+  await page.goto(origin + "/settings");
   await page.waitForTimeout(400);
 
   await page.click("#authSwitch");
@@ -1802,7 +1802,7 @@ const PUBLIC_ROWS = [
       backend.cards.filter((c) => c.visibility === "public").length, 0);
     await page.click("#nudgeAction");
     await page.waitForTimeout(600);
-    check("it leads to the account page", new URL(page.url()).pathname, "/account");
+    check("it leads to the settings page", new URL(page.url()).pathname, "/settings");
     check("no errors with the profile off", errors, []);
     await context.close();
   }
@@ -2109,7 +2109,7 @@ const PUBLIC_ROWS = [
   // Followers are the one list only its owner may see.
   {
     backend.follows.push({ follower_id: THIRD, followed_id: USER.id, created_at: t(30) });
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     await openSection(page, "Your feed");
     await page.waitForTimeout(700);
     check("the owner is told how many follow them",
@@ -2131,7 +2131,7 @@ const PUBLIC_ROWS = [
   // rather than keeping a second copy of them.
   {
     backend.follows = []; backend.interests = [];
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     check("a new account is offered feed setup",
       await page.locator("#feedSetup").isVisible(), true);
     await page.click("#setupSkip");
@@ -2281,7 +2281,7 @@ const PUBLIC_ROWS = [
       { follower_id: OTHER, followed_id: USER.id, created_at: t(2) },
       { follower_id: "77777777-7777-4777-8777-777777777777", followed_id: USER.id, created_at: t(9) },
     ];
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     await openSection(page, "Your feed");
     await page.waitForTimeout(900);
     check("the count is still there",
@@ -2565,7 +2565,7 @@ const PUBLIC_ROWS = [
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto(`${origin}/account`);
+  await page.goto(`${origin}/settings`);
   await page.evaluate((user) => {
     localStorage.setItem("the-database-session", JSON.stringify({
       access_token: "t", refresh_token: "r",
@@ -2655,7 +2655,7 @@ const PUBLIC_ROWS = [
 
   check("the failure is reported",
     (await page.locator("#deleteMessage").textContent()).length > 0, true);
-  check("the page did not pretend to leave", new URL(page.url()).pathname, "/account");
+  check("the page did not pretend to leave", new URL(page.url()).pathname, "/settings");
   check("the session survives so it can be retried",
     await page.evaluate(() => !!localStorage.getItem("the-database-session")), true);
   check("and the button is offered again",
@@ -2717,7 +2717,7 @@ const PUBLIC_ROWS = [
 {
   backend.noSellerTable = true;
   {
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     check("seller settings are not fetched until the panel is opened", backend.sellerQueries, 0);
     await openSection(page, "Seller settings");
     await page.waitForTimeout(500);
@@ -2729,7 +2729,7 @@ const PUBLIC_ROWS = [
   backend.noSellerTable = false;
   backend.sellerSettings = [];
   {
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     await openSection(page, "Seller settings");
     await page.waitForTimeout(500);
     check("the asking-price discount starts at 15%", await page.inputValue('#sellerForm [name="asking_discount"]'), "15");
@@ -2769,7 +2769,7 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   {
-    const { context, page } = await signedIn("/account");
+    const { context, page } = await signedIn("/settings");
     await openSection(page, "Seller settings");
     await page.waitForTimeout(500);
     check("saved settings come back as percentages", await page.inputValue('#sellerForm [name="fee_pct"]'), "13.25");
@@ -2803,7 +2803,7 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   {
-    const { context, page, errors } = await signedIn("/account");
+    const { context, page, errors } = await signedIn("/settings");
     await page.waitForTimeout(800);
     await openSection(page, "Public showcase");
     const href = await page.locator("#shareUrl a").getAttribute("href");
@@ -2880,7 +2880,7 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   {
-    const { context, page, errors } = await signedIn("/account#showcase");
+    const { context, page, errors } = await signedIn("/settings#showcase");
     await page.waitForTimeout(800);
     check("Edit profile opens the showcase settings", await page.evaluate(() => document.getElementById("showcaseSection").open), true);
     await page.fill("#shareBio", "Royals forever");
@@ -2896,6 +2896,56 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   backend.profiles = []; backend.publicProfiles = [];
+}
+
+// "Account" is your own profile; the settings live at /settings.
+{
+  backend.publicCards = [{ id: "dddddddd-aaaa-4aaa-8aaa-aaaaaaaaaaa1", handle: "kadin", display_name: "Kadin R",
+    player: "Aaron Judge", year: 2024, sport: "Baseball", card_set: "Topps Chrome", card_number: "1", team: "Yankees",
+    parallel: "Base", grade: "Raw", quantity: 1, created_at: "2026-08-01T00:00:00Z" }];
+  backend.publicProfiles = [{ handle: "kadin", display_name: "Kadin R", bio: "Hi", favorite_teams: [], pinned_card_ids: [] }];
+  backend.profiles = [{ user_id: USER.id, handle: "kadin", display_name: "Kadin R", is_public: true, is_listed: true }];
+  {
+    const { context, page, errors } = await signedIn("/account");
+    await page.waitForSelector("#showcaseGrid .catalog-card");
+    check("signed in, Account is your profile page", await page.evaluate(() => document.body.dataset.page), "showcase");
+    check("the address stays /account", new URL(page.url()).pathname, "/account");
+    check("it is your page", (await page.locator("#showcaseName").textContent()).trim(), "Kadin R");
+    check("with your cards", await page.locator("#showcaseGrid h3").allTextContents(), ["Aaron Judge"]);
+    check("and the way to the settings", await page.locator("#profileSettings").isVisible(), true);
+    check("Edit profile goes to the settings", await page.locator("#profileEdit").getAttribute("href"), "/settings#showcase");
+    check("the settings themselves are not on this page", await page.locator(".account-page").isVisible(), false);
+    check("Account stays highlighted in the menu",
+      await page.evaluate(() => [...document.querySelectorAll('a.active[href="/account"]')].length > 0), true);
+    check("no errors on Account as a profile", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await signedIn("/settings");
+    await page.waitForTimeout(800);
+    check("/settings has the account options", await page.locator(".account-page").isVisible(), true);
+    check("and a way back to your profile", await page.locator('.account-actions a[href="/account"]').textContent(), "View my profile");
+    check("no errors on settings", errors, []);
+    await context.close();
+  }
+  backend.profiles = [];
+  {
+    const { context, page, errors } = await signedIn("/account");
+    await page.waitForURL(/\/settings#showcase$/);
+    await page.waitForTimeout(600);
+    check("with no public page yet, Account goes to setting one up", new URL(page.url()).pathname, "/settings");
+    check("with the showcase settings open", await page.evaluate(() => document.getElementById("showcaseSection").open), true);
+    check("no errors without a profile", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await open("/account");
+    await page.waitForTimeout(600);
+    check("signed out, Account still offers sign-in", await page.locator("#signedOut").isVisible(), true);
+    check("no errors signed out", errors, []);
+    await context.close();
+  }
+  backend.publicProfiles = [];
 }
 
 await browser.close();
