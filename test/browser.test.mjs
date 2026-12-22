@@ -655,11 +655,16 @@ const queued = (page) => page.evaluate(() =>
     JSON.parse(localStorage.getItem("the-database-history")).map((h) => h.total)), [500, 900]);
   check("nothing is re-uploaded when the server already has history",
     backend.snapshots.length, 2);
-  // Growth is measured against the earliest point, so it reflects the whole
-  // tracked period rather than restarting on this device. With no cards loaded
-  // the collection is worth nothing, so it reads as a fall from that baseline.
-  check("growth is measured from the earliest server point",
-    (await page.locator("#growthValue").textContent()).trim(), "-$500.00");
+  // The headline is the collection's value now, not "growth": the history
+  // includes every card ever added, so the difference from the first point
+  // mostly measures data entry. The tracked period still starts at the
+  // earliest server point rather than restarting on this device.
+  check("the headline is the current value, not a change",
+    (await page.locator("#growthValue").textContent()).trim(), "$0.00");
+  check("the tracked period starts at the earliest server point",
+    /^Tracked since Jul [12]\b/.test(await page.locator("#growthLabel").textContent()), true);
+  check("and says that added cards are part of it",
+    (await page.locator("#growthLabel").textContent()).includes("includes cards you added"), true);
   check("the chart is drawn from the server history", await page.evaluate(() =>
     document.getElementById("growthLine").getAttribute("d").split("L").length), 2);
   check("no errors adopting history", errors, []);
@@ -1135,6 +1140,11 @@ const PUBLIC_ROWS = [
     (await page.locator("#showcaseName").textContent()).trim(), "Kadin R");
   check("the count is shown",
     (await page.locator("#showcaseMeta").textContent()).includes("2 shared cards"), true);
+  check("with a real display name, the handle is shown underneath",
+    (await page.locator("#showcaseMeta").textContent()).includes("@kadin"), true);
+  check("card numbers are labelled as card numbers",
+    await page.evaluate(() => [...document.querySelectorAll("#showcaseGrid .meta span:last-child")].map((s) => s.textContent)),
+    ["#2", "#1"]);
 
   // Defence in depth: even when the backend hands over fields the real view
   // would never return, the client must not render them. Checking the whole
@@ -2025,8 +2035,19 @@ const PUBLIC_ROWS = [
     { id: "w2", user_id: USER.id, kind: "watching", team: "New York Yankees", created_at: t(10) },
   ];
   {
+    // One of your own shared cards matches your own wantlist. The feed is what
+    // other collectors added, so it must not come back to you.
+    const savedProfiles = backend.profiles, savedPublic = backend.publicCards;
+    backend.profiles = [{ user_id: USER.id, handle: "me-myself", display_name: "Me", is_public: true, is_listed: true }];
+    backend.publicCards = backend.publicCards.concat([{ id: "eeeeeeee-7777-4777-8777-777777777771",
+      handle: "me-myself", display_name: "Me", player: "Shohei Ohtani", year: 2024, sport: "Baseball",
+      card_set: "Mine", card_number: "#9", team: "Dodgers", parallel: "Base", grade: "Raw", quantity: 1,
+      created_at: new Date().toISOString() }]);
     const { context, page, errors } = await signedIn("/feed");
     await page.waitForSelector(".post-reason");
+    check("your own card is not in your feed, even when it matches your wantlist",
+      await page.evaluate(() => [...document.querySelectorAll(".post-who b")].some((b) => b.textContent === "Me")), false);
+    backend.profiles = savedProfiles; backend.publicCards = savedPublic;
     const reasons = await page.evaluate(() => [...document.querySelectorAll(".post")].map((p) => ({
       who: p.querySelector(".post-who b").textContent,
       chip: p.querySelector(".post-reason") ? p.querySelector(".post-reason").textContent : "",
@@ -2046,7 +2067,9 @@ const PUBLIC_ROWS = [
     // carried no hint of who was searching.
     const searches = backend.publicQueries.filter((q) => q.includes("or=("));
     check("interests leave as a search, not a list", searches.length > 0, true);
-    check("the feed still shows your own cards going past",
+    // Your own cards are dropped on the phone, after the results arrive, so the
+    // search itself still carries nothing that says whose it is.
+    check("the feed's searches do not name the collector by handle",
       searches.every((q) => !q.includes("handle=neq.")), true);
     check("and the search says nothing about who is asking",
       searches.every((q) => !q.includes(USER.id)), true);
@@ -2742,6 +2765,46 @@ const PUBLIC_ROWS = [
     check("and dollars", await page.inputValue('#sellerForm [name="ship_cost_graded"]'), "5.80");
     await context.close();
   }
+}
+
+// Showcase details: a handle with no display name is shown once, your own
+// page offers no "report", and the share link can be opened and copied.
+{
+  backend.publicCards = [{ id: "ffffffff-8888-4888-8888-888888888881", handle: "trycecards", display_name: "",
+    player: "Wemby", year: 2023, sport: "Basketball", card_set: "Hoops", card_number: "277",
+    team: "Spurs", parallel: "Base", grade: "PSA 10", quantity: 1, created_at: "2026-08-10T00:00:00Z" }];
+  {
+    const { context, page, errors } = await open("/c/trycecards");
+    await page.waitForTimeout(500);
+    check("with no display name the handle is the title", (await page.locator("#showcaseName").textContent()).trim(), "@trycecards");
+    check("and is not repeated underneath", (await page.locator("#showcaseMeta").textContent()).includes("@trycecards"), false);
+    check("a bare card number gets its #", await page.locator("#showcaseGrid .meta span:last-child").first().textContent(), "#277");
+    check("a visitor can report somebody else's collection", await page.locator("#reportCollection").isVisible(), true);
+    check("no errors on a handle-only showcase", errors, []);
+    await context.close();
+  }
+  backend.profiles = [{ user_id: USER.id, handle: "trycecards", display_name: "", is_public: true, is_listed: true }];
+  {
+    const { context, page, errors } = await signedIn("/c/trycecards");
+    await page.waitForTimeout(800);
+    check("your own page has no report link", await page.locator("#reportCollection").isVisible(), false);
+    check("no errors on your own showcase", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await signedIn("/account");
+    await page.waitForTimeout(800);
+    await openSection(page, "Public showcase");
+    const href = await page.locator("#shareUrl a").getAttribute("href");
+    check("the share link is a link", href.endsWith("/c/trycecards"), true);
+    check("with a copy button next to it", await page.locator("#copyShareUrl").isVisible(), true);
+    check("sign out is not wedged under the main button",
+      await page.evaluate(() => !document.querySelector(".account-actions #signOut")), true);
+    check("but is still on the page", await page.locator("#signOut").count(), 1);
+    check("no errors on the share link", errors, []);
+    await context.close();
+  }
+  backend.profiles = [];
 }
 
 await browser.close();
