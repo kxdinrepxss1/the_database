@@ -167,6 +167,29 @@ alter table public.collector_profiles add column if not exists handle text;
 alter table public.collector_profiles add column if not exists display_name text;
 alter table public.collector_profiles add column if not exists is_public boolean not null default false;
 alter table public.collector_profiles add column if not exists show_values boolean not null default false;
+
+-- The profile page's own words: a short bio, a few favorite teams, and up to
+-- three cards pinned to the top. show_for_sale is a fourth opt-in, like
+-- show_values: marking a card "For sale" in your own collection says nothing
+-- publicly until you also tick the box that says visitors may see it.
+alter table public.collector_profiles add column if not exists bio text;
+alter table public.collector_profiles add column if not exists favorite_teams text[] not null default '{}';
+alter table public.collector_profiles add column if not exists pinned_card_ids uuid[] not null default '{}';
+alter table public.collector_profiles add column if not exists show_for_sale boolean not null default false;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'collector_profiles_bio_length') then
+    alter table public.collector_profiles add constraint collector_profiles_bio_length
+      check (bio is null or char_length(bio) <= 280);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'collector_profiles_teams_limit') then
+    alter table public.collector_profiles add constraint collector_profiles_teams_limit
+      check (cardinality(favorite_teams) <= 5);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'collector_profiles_pins_limit') then
+    alter table public.collector_profiles add constraint collector_profiles_pins_limit
+      check (cardinality(pinned_card_ids) <= 3);
+  end if;
+end $$;
 -- Sharing a collection and being listed in the directory used to be the same
 -- switch. They are not the same decision: somebody who turns sharing on to send
 -- a friend a link has not agreed to appear on a public page beside their
@@ -239,11 +262,38 @@ select
   c.front_image_path, c.back_image_path,
   c.front_thumb_path, c.back_thumb_path,
   case when p.show_values then c.current_value else null end as current_value,
-  c.created_at
+  c.created_at,
+  -- Only a yes or no, never collection_status itself, and only when the
+  -- collector has said visitors may see it.
+  (p.show_for_sale and c.collection_status = 'For sale') as for_sale
 from public.cards c
 join public.collector_profiles p on p.user_id = c.user_id
 where c.visibility = 'public'
   and p.is_public;
+
+-- What a profile page shows about the collector. A view for the same reason as
+-- public_cards: the table's read policy only lets the directory see LISTED
+-- profiles, but a shared-and-unlisted collector's own page still needs its
+-- header. No user id, no email, no switches beyond what the page needs.
+-- Pins are filtered to cards that are actually shared, so a pin on a card that
+-- was later made private never reveals that the card exists.
+drop view if exists public.public_profiles;
+create view public.public_profiles
+with (security_invoker = false) as
+select
+  p.handle,
+  p.display_name,
+  p.bio,
+  p.favorite_teams,
+  array(
+    select pin from unnest(p.pinned_card_ids) with ordinality as t(pin, pos)
+    where exists (select 1 from public.cards c
+                  where c.id = t.pin and c.user_id = p.user_id and c.visibility = 'public')
+    order by t.pos
+  ) as pinned_card_ids,
+  p.show_values
+from public.collector_profiles p
+where p.is_public and p.handle is not null;
 
 -- Guarded so a missing role cannot abort the script and leave the schema
 -- half-applied. Supabase always has both.
@@ -251,9 +301,11 @@ do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'grant select on public.public_cards to anon';
+    execute 'grant select on public.public_profiles to anon';
   end if;
   if exists (select 1 from pg_roles where rolname = 'authenticated') then
     execute 'grant select on public.public_cards to authenticated';
+    execute 'grant select on public.public_profiles to authenticated';
   end if;
 end $$;
 
@@ -1195,6 +1247,8 @@ begin
       ('card_like_counts','likes'), ('card_comment_feed','handle'),
       ('public_cards','handle'), ('public_cards','player'), ('public_cards','current_value'),
       ('public_cards','front_image_path'),
+      ('public_cards','for_sale'), ('public_profiles','bio'), ('public_profiles','pinned_card_ids'),
+      ('collector_profiles','favorite_teams'), ('collector_profiles','show_for_sale'),
       ('cards','batch_id'), ('cards','serial_number'), ('cards','is_rookie'),
       ('cards','is_auto'), ('cards','manufacturer'), ('cards','cert_number'),
       ('card_batches','total_cost'), ('seller_settings','fee_pct'),
@@ -1224,6 +1278,18 @@ begin
       where table_schema = 'public' and table_name = 'public_cards' and column_name = rec.colname
     ) then
       problems := problems || format('public_cards must not expose %s', rec.colname);
+    end if;
+  end loop;
+
+  -- The profile view carries the page header and nothing else.
+  for rec in
+    select unnest(array['user_id','is_listed','is_public','show_for_sale','created_at','updated_at']) as colname
+  loop
+    if exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'public_profiles' and column_name = rec.colname
+    ) then
+      problems := problems || format('public_profiles must not expose %s', rec.colname);
     end if;
   end loop;
 
