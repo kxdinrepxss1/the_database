@@ -986,6 +986,9 @@ alter table public.seller_settings add column if not exists ship_charge_raw nume
   check (ship_charge_raw is null or ship_charge_raw >= 0);
 alter table public.seller_settings add column if not exists ship_charge_graded numeric(8,2)
   check (ship_charge_graded is null or ship_charge_graded >= 0);
+-- What Show mode counts today's spending against. $300 until changed.
+alter table public.seller_settings add column if not exists show_budget numeric(10,2) not null default 300
+  check (show_budget >= 0);
 
 -- What a comps lookup found, kept so a repeat lookup can skip the network and
 -- so price history accumulates. basis says what the numbers are: asking prices
@@ -1253,7 +1256,7 @@ begin
       ('cards','is_auto'), ('cards','manufacturer'), ('cards','cert_number'),
       ('card_batches','total_cost'), ('seller_settings','fee_pct'),
       ('seller_settings','target_margin'), ('seller_settings','ad_rate'),
-      ('seller_settings','tax_rate'), ('seller_settings','ship_charge_raw'),
+      ('seller_settings','tax_rate'), ('seller_settings','ship_charge_raw'), ('seller_settings','show_budget'),
       ('comps_snapshots','basis'),
       ('listing_drafts','specifics'), ('listing_drafts','export_id'),
       ('listing_exports','card_count'), ('show_lookups','max_buy')

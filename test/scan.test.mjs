@@ -153,6 +153,13 @@ check("missing fields come back as empty strings", gbody.card.team, "");
 check("numbers come back as text", gbody.card.year, "2024");
 check("an unknown confidence counts as low", gbody.card.confidence, "low");
 check("text is trimmed", gbody.card.player, "Someone");
+check("a missing parallel confidence counts as low", gbody.card.parallel_confidence, "low");
+check("and no alternatives is an empty list", JSON.stringify(gbody.card.parallel_alternatives), "[]");
+geminiCard = { player: "X", parallel: "Green", parallel_confidence: "Medium", parallel_alternatives: ["Green Wave", "green", "Teal", "Base", "Silver"] }; mockFetch({});
+gbody = await (await scan(GEM)).json();
+check("alternatives drop the guess itself and stop at three", JSON.stringify(gbody.card.parallel_alternatives), JSON.stringify(["Green Wave", "Teal", "Base"]));
+check("parallel confidence is read", gbody.card.parallel_confidence, "medium");
+check("the parallel's doubt is asked about", lastGemini.body.generationConfig.responseSchema.properties.parallel_alternatives.type, "ARRAY");
 geminiCard = null;
 
 mockFetch({});

@@ -10,6 +10,7 @@
 //
 // Not part of `npm test` because it needs a browser. CI runs it as its own job.
 import worker from "../worker/index.js";
+import { maxBuy } from "../worker/pricing.js";
 import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { existsSync, readdirSync } from "node:fs";
@@ -262,6 +263,15 @@ async function supabase(req, url, body) {
       backend.profiles = backend.profiles.filter((p) => p.user_id !== row.user_id).concat(row);
       return [201, [row]];
     }
+  }
+  if (url.pathname === "/rest/v1/card_batches" && req.method === "POST") {
+    const row = { id: "bbbbbbbb-0000-4000-8000-00000000000" + ((backend.batches || []).length + 1), ...JSON.parse(body) };
+    backend.batches = (backend.batches || []).concat(row);
+    return [201, [row]];
+  }
+  if (url.pathname === "/rest/v1/show_lookups") {
+    if (req.method === "POST") { backend.showLookups = (backend.showLookups || []).concat(JSON.parse(body)); return [201, null]; }
+    return [200, (backend.showLookups || []).slice().reverse()];
   }
   if (url.pathname === "/rest/v1/public_profiles") {
     const handle = decodeURIComponent((url.search.match(/handle=eq\.([^&]+)/) || [])[1] || "");
@@ -2946,6 +2956,119 @@ const PUBLIC_ROWS = [
     await context.close();
   }
   backend.publicProfiles = [];
+}
+
+// Show mode: snap -> scan -> comps (both readings when the parallel is unsure)
+// -> MAX BUY on the cheaper reading -> confirm -> Bought, plus Pass mid-lookup
+// and a typed search.
+{
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const SETTINGS = { user_id: USER.id, fee_pct: 0.1325, ad_rate: 0.13, fee_fixed: 0.3, fee_fixed_high: 0.4, tax_rate: 0.07,
+    ship_charge_raw: 1.36, ship_cost_raw: 1.36, ship_charge_graded: 6, ship_cost_graded: 5.8, supplies_cost: 0.21,
+    target_margin: 0.2, margin_basis: "sale", asking_discount: 0.15, show_budget: 300 };
+  backend.sellerSettings = [SETTINGS];
+  backend.showLookups = []; backend.batches = []; backend.cards = [];
+  const SCANNED = { player: "Victor Wembanyama", year: "2023", set: "Panini Prizm", number: "136", parallel: "Silver",
+    parallel_confidence: "medium", parallel_alternatives: ["Base"], grade: "Raw", serial_number: "", sport: "Basketball", team: "Spurs", confidence: "high" };
+  const result = (reading, median, n = 6) => ({ reading, provider: "ebay_active", basis: "asking", query: "q " + reading, n, median, low: median - 2, high: median + 2,
+    confidence: n >= 8 ? "high" : n >= 3 ? "medium" : "low", samples: [{ title: "2023 Prizm Wembanyama " + reading, total: median, url: "https://www.ebay.com/itm/" + reading }], checkSoldUrl: "https://www.ebay.com/sch/261328/i.html?_nkw=q&LH_Sold=1&LH_Complete=1" });
+  const expectMax = (median) => "$" + maxBuy(median * 0.85, SETTINGS, false).maxBuy.toFixed(2);
+
+  {
+    const { context, page, errors } = await signedIn("/show");
+    const compsBodies = [];
+    await page.route("**/api/scan-card", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ card: SCANNED }) }));
+    await page.route("**/api/comps", (r) => { const b = JSON.parse(r.request().postData()); compsBodies.push(b);
+      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ results: [result("Silver", 40), result("Base", 10)] }) }); });
+    await page.waitForSelector("#snapInput", { state: "attached" });
+    check("the budget starts at $0 of $300", (await page.locator(".budget-line").textContent()).replace(/\s+/g, " ").trim(), "$0.00 of $300.00");
+    await page.setInputFiles("#snapInput", { name: "card.png", mimeType: "image/png", buffer: PNG });
+    await page.waitForSelector(".maxbuy-num:not(.loading)");
+    check("an unsure parallel is priced both ways", compsBodies[0].card.parallel + "|" + compsBodies[0].readings.join(","), "Silver|Base");
+    check("the card is named", (await page.locator(".show-name").textContent()).trim(), "2023 Panini Prizm Victor Wembanyama");
+    check("MAX BUY uses the cheaper reading", (await page.locator(".maxbuy-num").textContent()).trim(), expectMax(10));
+    check("and says which one it used", (await page.locator("#showMaxBuy .show-label").textContent()).includes("cheapest reading: Base"), true);
+    check("the upside is shown", (await page.locator(".show-upside").textContent()).includes("If it's Silver: up to " + expectMax(40)), true);
+    check("prices are labelled as asking, not sold", (await page.locator("#showComps").textContent()).includes("CURRENT ASKING PRICES (not sold)"), true);
+    check("with a sold check for each reading", await page.locator(".check-sold").count(), 2);
+    await page.click('[data-reading="Silver"]');
+    check("confirming the parallel switches the max buy", (await page.locator(".maxbuy-num").textContent()).trim(), expectMax(40));
+    await page.click("#showBought");
+    await page.fill("#boughtPrice", "12");
+    await page.click('#boughtForm button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector("#showMessage").textContent.includes("Added"));
+    check("today's spend goes up", (await page.locator(".budget-line").textContent()).replace(/\s+/g, " ").trim(), "$12.00 of $300.00");
+    check("a batch for today was made", backend.batches.length, 1);
+    check("named for the show", backend.batches[0].name.startsWith("Show — "), true);
+    await page.waitForFunction(() => true);
+    await page.waitForTimeout(800);
+    const saved = backend.cards.find((c) => c.player === "Victor Wembanyama");
+    check("the card is saved as For sale", saved && saved.collection_status, "For sale");
+    check("with what was paid, the confirmed parallel and today's batch",
+      saved && [saved.purchase_price, saved.parallel, saved.batch_id], [12, "Silver", backend.batches[0].id]);
+    const logged = backend.showLookups.at(-1);
+    check("the purchase is logged with its max buy", [logged.decision, logged.price_paid, logged.max_buy, logged.card.chosen_parallel],
+      ["bought", 12, Number(expectMax(40).slice(1)), "Silver"]);
+    check("the log lists it", (await page.locator("#showLog").textContent()).includes("Bought $12.00"), true);
+    check("no errors buying a card", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await signedIn("/show");
+    let release; const held = new Promise((r) => { release = r; });
+    await page.route("**/api/comps", async (r) => { await held; r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ results: [result("", 10)] }) }).catch(() => {}); });
+    await page.waitForSelector("#showQuery");
+    await page.fill("#showQuery", "2023 prizm wemby 136");
+    await page.click('#showSearch button[type="submit"]');
+    await page.waitForSelector(".maxbuy-num.loading");
+    check("Pass works while comps are still loading", await page.locator("#showPass").isEnabled(), true);
+    const before = backend.showLookups.length;
+    await page.click("#showPass");
+    await page.waitForTimeout(300);
+    check("the screen clears", await page.locator("#showResult").isVisible(), false);
+    check("and the pass is logged", backend.showLookups.length === before + 1 && backend.showLookups.at(-1).decision, "passed");
+    check("with what was typed", backend.showLookups.at(-1).card.query, "2023 prizm wemby 136");
+    release();
+    await page.waitForTimeout(300);
+    check("a late answer does not bring the card back", await page.locator("#showResult").isVisible(), false);
+    check("no errors passing mid-lookup", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await signedIn("/show");
+    let body;
+    await page.route("**/api/comps", (r) => { body = JSON.parse(r.request().postData()); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ results: [result("", 1.5, 2)] }) }); });
+    await page.waitForSelector("#showQuery");
+    await page.fill("#showQuery", "2012 bowman chrome harper 214");
+    await page.press("#showQuery", "Enter");
+    await page.waitForSelector(".maxbuy-num:not(.loading)");
+    check("a typed search sends what was typed", body.query, "2012 bowman chrome harper 214");
+    check("a card that can't cover its costs says PASS", (await page.locator(".maxbuy-num").textContent()).trim(), "PASS");
+    check("and few matches are flagged", (await page.locator(".show-warn").textContent()).includes("fewer than 3"), true);
+    check("the day's earlier purchase is remembered", (await page.locator(".budget-line").textContent()).replace(/\s+/g, " ").trim(), "$12.00 of $300.00");
+    check("no errors on a typed search", errors, []);
+    await context.close();
+  }
+  backend.sellerSettings = [];
+  {
+    const { context, page, errors } = await signedIn("/show");
+    await page.route("**/api/comps", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ results: [result("", 50)] }) }));
+    await page.waitForSelector("#showQuery");
+    await page.fill("#showQuery", "anything");
+    await page.press("#showQuery", "Enter");
+    await page.waitForSelector(".maxbuy-num:not(.loading)");
+    check("without fees set, it says where to add them", await page.locator('#showMaxBuy a[href="/settings#seller"]').count(), 1);
+    check("no errors without settings", errors, []);
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await open("/show");
+    await page.waitForTimeout(500);
+    check("signed out, Show mode asks you to sign in", await page.locator("#showSignedOut").isVisible(), true);
+    check("no errors signed out on Show mode", errors, []);
+    await context.close();
+  }
+  backend.showLookups = []; backend.batches = []; backend.cards = [];
 }
 
 await browser.close();
