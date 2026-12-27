@@ -121,6 +121,11 @@ check("a JSON answer is required", lastGemini.body.generationConfig.responseMime
 check("the scan was logged before calling Gemini",
   calls.indexOf("POST /rest/v1/scan_events") < calls.findIndex((c) => c.includes("generativelanguage")), true);
 
+const gprompt = lastGemini.body.contents[0].parts[0].text;
+check("the scanner is told not to guess the year", /Never work the year out/.test(gprompt), true);
+check("and to leave it empty when it is not printed", /return an empty year/.test(gprompt), true);
+check("and is told today's date", gprompt.includes("Today's date is " + new Date().toISOString().slice(0, 10)), true);
+
 mockFetch({});
 await scan({ ...GEM, GEMINI_VISION_MODEL: "gemini-3.5-flash" });
 check("the model can be changed", lastGemini.url.includes("/models/gemini-3.5-flash:"), true);

@@ -20,6 +20,9 @@ export const SCAN_PROMPT =
   "Do not invent missing details. Return an empty string for unknown fields. " +
   "If the card is in a grading slab, read the grading label first: it states the year, set, card number, parallel and grade exactly. " +
   "The card number is usually printed small on the back, often in a top or bottom corner. " +
+  "Year: use only a year printed on the card (the copyright line on the back, or the slab label) or a set name that includes the year. " +
+  "Never work the year out from the player's career, rookie status, team or uniform. " +
+  "If no year is printed in the photos (common when only the front is shown), return an empty year. " +
   "A serial number is stamped like 23/99; put it in serial_number. " +
   "Parallels: name the parallel only from visual evidence (color, pattern, foil, refractor shine). " +
   "Set parallel_confidence to high only when the card is serial-numbered, the parallel is named on the card or slab label, or it is unmistakable; " +
@@ -29,6 +32,12 @@ export const SCAN_PROMPT =
 // Whatever a model sends back, the browser gets exactly these fields: strings,
 // two confidences, and up to three alternative parallels (never the guessed
 // one repeated).
+// The model's own knowledge stops before the newest sets, so it is told the
+// date: otherwise it tends to pull a recent card back into an older year.
+export function scanPrompt(now = new Date()) {
+  return SCAN_PROMPT + " Today's date is " + now.toISOString().slice(0, 10) + "; cards from this year and last year exist.";
+}
+
 export function normaliseCard(raw) {
   const card = {};
   const src = raw && typeof raw === "object" ? raw : {};
@@ -54,7 +63,7 @@ function openai(env) {
     name: "openai",
     async identify(front, back) {
       const content = [
-        { type: "input_text", text: SCAN_PROMPT },
+        { type: "input_text", text: scanPrompt() },
         { type: "input_image", image_url: front, detail: "high" },
       ];
       if (back) content.push({ type: "input_image", image_url: back, detail: "high" });
@@ -90,7 +99,7 @@ function gemini(env) {
   return {
     name: "gemini",
     async identify(front, back) {
-      const parts = [{ text: SCAN_PROMPT }];
+      const parts = [{ text: scanPrompt() }];
       for (const url of [front, back]) {
         if (!url) continue;
         const img = parseDataUrl(url);
