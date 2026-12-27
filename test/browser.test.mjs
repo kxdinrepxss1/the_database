@@ -3029,7 +3029,7 @@ const PUBLIC_ROWS = [
     await page.waitForSelector(".maxbuy-num:not(.loading)");
     check("a front-only scan sends no back", scanBodies[0].back, undefined);
     check("with no year, it asks for the back", (await page.locator("#showIdent .show-warn").textContent()).includes("Add the back"), true);
-    check("how long it took is shown", /Read in [0-9.]+s · priced in [0-9.]+s/.test(await page.locator(".show-time").textContent()), true);
+    check("how long it took is shown", /Photo [0-9.]+s · read [0-9.]+s · priced [0-9.]+s/.test(await page.locator(".show-time").textContent()), true);
     await page.setInputFiles("#snapBackInput", { name: "back.png", mimeType: "image/png", buffer: PNG });
     await page.waitForFunction(() => document.querySelector(".show-name") && document.querySelector(".show-name").textContent.startsWith("2023"));
     check("adding the back re-reads the card with both photos", !!(scanBodies[1] && scanBodies[1].front && scanBodies[1].back), true);
@@ -3043,6 +3043,9 @@ const PUBLIC_ROWS = [
     await page.waitForSelector(".maxbuy-num:not(.loading)");
     await page.waitForTimeout(200);
     check("picking two photos sends front and back together", !!(scanBodies.at(-1).front && scanBodies.at(-1).back), true);
+    await page.setInputFiles("#snapInput", { name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a photo") });
+    await page.waitForFunction(() => document.querySelector("#showMaxBuy").textContent.includes("could not be opened"));
+    check("a photo that will not open says so instead of doing nothing", (await page.locator("#showMaxBuy").textContent()).includes("Try taking it again"), true);
     check("no errors with the back photo", errors, []);
     await context.close();
   }
