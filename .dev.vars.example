@@ -12,3 +12,8 @@ SCAN_PROVIDER=gemini
 GEMINI_VISION_MODEL=gemini-2.5-flash
 OPENAI_VISION_MODEL=gpt-4.1-mini
 SCAN_DAILY_LIMIT=25
+
+# Comps from eBay (developer.ebay.com, production keyset).
+EBAY_CLIENT_ID=your-app-id
+EBAY_CLIENT_SECRET=your-cert-id
+COMPS_DAILY_LIMIT=300

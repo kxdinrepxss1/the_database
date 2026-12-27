@@ -401,6 +401,10 @@ whether a report came from the build you just shipped.
 | `GEMINI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gemini-2.5-flash` |
 | `OPENAI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gpt-4.1-mini` |
 | `SCAN_DAILY_LIMIT` | `wrangler.toml` `[vars]` | no | Scans per account per day, default 25 |
+| `EBAY_CLIENT_ID` | Wrangler **secret** | no | eBay app ID; enables comps (`/api/comps`) |
+| `EBAY_CLIENT_SECRET` | Wrangler **secret** | no | eBay cert ID, paired with the app ID |
+| `COMPS_PROVIDERS` | `wrangler.toml` `[vars]` | no | Comps sources in order; default `ebay_active` (current listings, asking prices) |
+| `COMPS_DAILY_LIMIT` | `wrangler.toml` `[vars]` | no | Fresh comps lookups per account per day, default 300 (cached repeats are free) |
 
 The Supabase URL and publishable key live in `wrangler.toml` on purpose: the
 publishable key is designed for browser clients, and row-level security is what
