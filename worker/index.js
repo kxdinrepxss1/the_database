@@ -6,7 +6,7 @@ import { cardKey, words as compWords, confidenceFor, checkSoldUrl } from "./comp
 // Single source of truth for the build. Names the service-worker cache and is
 // stamped onto error reports so a report can be tied to the code that produced
 // it. Bump it whenever the client script changes.
-const VERSION = "v36";
+const VERSION = "v37";
 
 // App icons, base64 PNG except the SVG. Generated from the header mark by
 // test/build-icons.mjs -- edit that and re-run it rather than editing these.
@@ -851,6 +851,22 @@ return `<!doctype html>
       }
     }
     function compressPhoto(file,maxW,maxH,quality){return new Promise((resolve,reject)=>{if(!file)return resolve(null);let image=new Image(),url=URL.createObjectURL(file);image.onload=()=>{maxW=maxW||900;maxH=maxH||1260;scale=Math.min(1,maxW/image.width,maxH/image.height),canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);URL.revokeObjectURL(url);resolve(canvas.toDataURL('image/jpeg',quality||.72))};image.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('photo'));};image.src=url})}
+    // One decode for both sizes: a phone photo is 12+ megapixels, and decoding
+    // it twice (full size, then thumbnail) doubled the wait before scanning.
+    async function shrinkPhoto(file){
+      let bmp=null,w,h,src;
+      try{bmp=await createImageBitmap(file,{imageOrientation:'from-image'});w=bmp.width;h=bmp.height;src=bmp}catch(e){}
+      if(!bmp){
+        let url=URL.createObjectURL(file),img=new Image();
+        try{img.src=url;await img.decode()}finally{URL.revokeObjectURL(url)}
+        w=img.naturalWidth;h=img.naturalHeight;src=img;
+      }
+      if(!w||!h)throw new Error('photo');
+      let draw=(maxW,maxH,q,from,fw,fh)=>{let sc=Math.min(1,maxW/fw,maxH/fh),cv=document.createElement('canvas');cv.width=Math.round(fw*sc);cv.height=Math.round(fh*sc);cv.getContext('2d').drawImage(from,0,0,cv.width,cv.height);return cv};
+      let big=draw(900,1260,0,src,w,h);if(bmp&&bmp.close)bmp.close();
+      let thumb=draw(340,476,0,big,big.width,big.height);
+      return{photo:big.toDataURL('image/jpeg',.72),thumb:thumb.toDataURL('image/jpeg',.7)};
+    }
     function openCardForm(existing){let editing=!!existing,c=existing||{};$('#modal').className='modal form-modal';$('#modal').innerHTML='<button class="close" aria-label="Close">×</button><div class="modal-copy"><p class="kicker">'+(editing?'EDIT CARD':'MANUAL ENTRY')+'</p><h2>'+(editing?'Update card.':'Add a card.')+'</h2><p class="modal-sub">Track the card, its photos, purchase details, quantity, and where it belongs.</p><form class="manual-form" id="manualForm"><div class="field full"><span>Front and back photos</span><div class="photo-pair"><label><input id="frontPhoto" name="frontPhoto" type="file" accept="image/*"><small class="photo-hint">Front</small><img class="photo-preview" id="frontPreview" alt="Front preview"></label><label><input id="backPhoto" name="backPhoto" type="file" accept="image/*"><small class="photo-hint">Back</small><img class="photo-preview" id="backPreview" alt="Back preview"></label></div><small class="photo-hint">Photos are compressed before cloud sync.</small>'+(editing?'':'<button class="outline photo-first" id="photoFirst" type="button">Use the camera instead</button>')+'</div><label class="field full"><span>Player name *</span><input name="player" required autocomplete="off" placeholder="e.g. Aaron Judge"></label><label class="field"><span>Year *</span><input name="year" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="2024"></label><label class="field"><span>Sport *</span><select name="sport" required><option>Baseball</option><option>Basketball</option><option>Football</option><option>Hockey</option><option>Soccer</option><option>Other</option></select></label><label class="field full"><span>Set *</span><input name="set" required placeholder="e.g. Topps Chrome"></label><label class="field"><span>Card number</span><input name="number" placeholder="#50"></label><label class="field"><span>Team</span><input name="team" placeholder="New York Yankees"></label><label class="field"><span>Parallel / variation</span><input name="parallel" placeholder="Base, Refractor, /99…"></label><label class="field"><span>Grade</span><input name="grade" placeholder="Raw, PSA 10…"></label><label class="field"><span>Quantity</span><input name="quantity" type="number" min="1" step="1" inputmode="numeric" value="1"></label><label class="field"><span>Current value · each</span><input name="price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Purchase price · each</span><input name="purchasePrice" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Purchase date</span><input name="purchaseDate" type="date"></label><label class="field"><span>Container</span><input name="container" list="containerOptions" autocomplete="off" placeholder="Binder 2, Monster Box A…"></label><label class="field"><span>Section</span><input name="section" list="sectionOptions" autocomplete="off" placeholder="Page 4, Row 3…"></label><label class="field"><span>Slot</span><input name="slot" autocomplete="off" placeholder="Slot 3, behind divider…"><datalist id="containerOptions"></datalist><datalist id="sectionOptions"></datalist></label><label class="field"><span>Collection type</span><select name="collectionStatus"><option>Personal collection</option><option>For sale</option><option>Trade pile</option><option>Uncategorized</option></select></label><label class="share-toggle" style="grid-column:1/-1"><input type="checkbox" name="shared"><span>Share this card on my public page</span></label><label class="field full"><span>Notes and tags</span><textarea name="notes" placeholder="Rookie, autograph, numbered /99, condition notes…"></textarea></label><div class="remove-confirm" id="duplicateWarning"><p id="duplicateText"></p><p class="photo-hint" style="margin-top:9px">If you own more than one, setting Quantity above is usually better than adding a second entry.</p></div><p class="form-error" id="formError"></p><div class="form-actions"><button class="outline close2" type="button">Cancel</button><button class="primary submit-card" type="submit">'+(editing?'Save changes':'Add to collection')+'</button></div></form></div>';openModal();let form=$('#manualForm');$('#containerOptions').innerHTML=containersOf(cards).map(n=>'<option value="'+safe(n)+'"></option>').join('');$('#sectionOptions').innerHTML=[...new Set(cards.map(x=>String(x.section||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(n=>'<option value="'+safe(n)+'"></option>').join('');['player','year','sport','set','number','team','parallel','grade','quantity','purchasePrice','purchaseDate','container','section','slot','collectionStatus','notes'].forEach(name=>{if(c[name]!==undefined&&c[name]!==null)form.elements[name].value=c[name]});form.elements.price.value=cardPrice(c)||'';form.elements.shared.checked=!!c.shared;if(c.photo){$('#frontPreview').src=c.photo;$('#frontPreview').classList.add('show')}if(c.photoBack){$('#backPreview').src=c.photoBack;$('#backPreview').classList.add('show')}function previewInput(input,preview){input.onchange=e=>{let file=e.target.files[0];if(!file)return;preview.src=URL.createObjectURL(file);preview.classList.add('show')}}previewInput($('#frontPhoto'),$('#frontPreview'));previewInput($('#backPhoto'),$('#backPreview'));if($('#photoFirst'))$('#photoFirst').onclick=openScan;let duplicateAccepted=false;
     form.onsubmit=async e=>{e.preventDefault();let button=$('.submit-card'),error=$('#formError');
       // Adding a card you already own is nearly always a mistake, so ask once.
@@ -2337,18 +2353,28 @@ return `<!doctype html>
     // usually only printed on the back.
     async function snapShowCard(file,backFile){
       if(!file&&!(backFile&&show.photo))return;
-      if(file){resetShow();show.photo=await compressPhoto(file).catch(()=>null);show.thumb=await compressPhoto(file,340,476,.7).catch(()=>null)}
+      // The loading state goes up first: shrinking a phone photo can take a
+      // moment, and the screen should react to the tap straight away.
+      let tp=performance.now();
+      if(file)resetShow();
       else{if(show.ctl)try{show.ctl.abort()}catch(e){}Object.assign(show,{card:null,results:null,chosen:null,timing:null})}
-      if(backFile){show.photoBack=await compressPhoto(backFile).catch(()=>null);show.thumbBack=await compressPhoto(backFile,340,476,.7).catch(()=>null)}
-      if(!show.photo)return;
-      show.ctl=new AbortController();show.phase='scanning';paintShow();
+      let ctl=show.ctl=new AbortController();show.phase='scanning';paintShow();
+      try{
+        if(file){let p=await shrinkPhoto(file);show.photo=p.photo;show.thumb=p.thumb}
+        if(backFile){let p=await shrinkPhoto(backFile);show.photoBack=p.photo;show.thumbBack=p.thumb}
+      }catch(err){
+        if(ctl.signal.aborted)return;
+        show.phase='error';show.error='That photo could not be opened. Try taking it again.';paintShow();return;
+      }
+      if(ctl.signal.aborted)return;
+      paintShow();
       try{
         let t0=performance.now();
         let data=await showFetch('/api/scan-card',show.photoBack?{front:show.photo,back:show.photoBack}:{front:show.photo});
         let t1=performance.now();
         show.card=data.card;
         await priceShowCard();
-        show.timing='Read in '+((t1-t0)/1000).toFixed(1)+'s · priced in '+((performance.now()-t1)/1000).toFixed(1)+'s';
+        show.timing='Photo '+((t0-tp)/1000).toFixed(1)+'s · read '+((t1-t0)/1000).toFixed(1)+'s · priced '+((performance.now()-t1)/1000).toFixed(1)+'s';
         paintShow();
       }catch(err){
         if(err.name==='AbortError')return;
