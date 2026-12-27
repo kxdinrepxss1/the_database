@@ -86,7 +86,7 @@ function openai(env) {
 }
 
 function gemini(env) {
-  const model = env.GEMINI_VISION_MODEL || "gemini-2.5-flash";
+  const model = env.GEMINI_VISION_MODEL || "gemini-3.5-flash-lite";
   return {
     name: "gemini",
     async identify(front, back) {
@@ -109,6 +109,7 @@ function gemini(env) {
       };
       // 2.5 models "think" by default, and the thinking counts against the
       // output budget. Reading a card needs none of it, and it only adds time.
+      // 3.5 Flash-Lite already defaults to minimal thinking, so it needs no setting.
       if (/^gemini-2\.5-flash/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
       const res = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent",
