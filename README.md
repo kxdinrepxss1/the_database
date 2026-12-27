@@ -398,7 +398,7 @@ whether a report came from the build you just shipped.
 | `GEMINI_API_KEY` | Wrangler **secret** | no | Enables the card scanner with Google Gemini (free tier available) |
 | `OPENAI_API_KEY` | Wrangler **secret** | no | Enables the card scanner with OpenAI |
 | `SCAN_PROVIDER` | `wrangler.toml` `[vars]` | no | `gemini` or `openai`. Unset: whichever key exists, OpenAI if both |
-| `GEMINI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gemini-2.5-flash` |
+| `GEMINI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gemini-3.5-flash-lite` |
 | `OPENAI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gpt-4.1-mini` |
 | `SCAN_DAILY_LIMIT` | `wrangler.toml` `[vars]` | no | Scans per account per day, default 25 |
 | `EBAY_CLIENT_ID` | Wrangler **secret** | no | eBay app ID; enables comps (`/api/comps`) |

@@ -112,19 +112,22 @@ check("confidence is normalised to lower case", gbody.card && gbody.card.confide
 check("no OpenAI call", calls.some((c) => c.includes("openai")), false);
 check("the key goes in a header, not the address", lastGemini.headers["x-goog-api-key"], "gem-test");
 check("and not in the URL", lastGemini.url.includes("gem-test"), false);
-check("the default model is gemini-2.5-flash", lastGemini.url.includes("/models/gemini-2.5-flash:generateContent"), true);
+check("the default model is gemini-3.5-flash-lite", lastGemini.url.includes("/models/gemini-3.5-flash-lite:generateContent"), true);
+check("the default model is not sent the 2.5-only thinking setting", "thinkingConfig" in lastGemini.body.generationConfig, false);
 const gparts = lastGemini.body.contents[0].parts;
 check("front and back are both sent", gparts.filter((p) => p.inline_data).length, 2);
 check("as raw base64 with their type", gparts[1].inline_data.mime_type + " " + gparts[1].inline_data.data, "image/jpeg AAAA");
 check("a JSON answer is required", lastGemini.body.generationConfig.responseMimeType, "application/json");
-check("thinking is switched off on 2.5 Flash", lastGemini.body.generationConfig.thinkingConfig.thinkingBudget, 0);
 check("the scan was logged before calling Gemini",
   calls.indexOf("POST /rest/v1/scan_events") < calls.findIndex((c) => c.includes("generativelanguage")), true);
 
 mockFetch({});
 await scan({ ...GEM, GEMINI_VISION_MODEL: "gemini-3.5-flash" });
 check("the model can be changed", lastGemini.url.includes("/models/gemini-3.5-flash:"), true);
-check("and other models are not sent a 2.5-only setting", "thinkingConfig" in lastGemini.body.generationConfig, false);
+
+mockFetch({});
+await scan({ ...GEM, GEMINI_VISION_MODEL: "gemini-2.5-flash" });
+check("thinking is still switched off if 2.5 Flash is chosen", lastGemini.body.generationConfig.thinkingConfig.thinkingBudget, 0);
 
 mockFetch({});
 res = await scan({ GEMINI_API_KEY: "gem-test", SCAN_PROVIDER: "gemini" });

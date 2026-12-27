@@ -9,7 +9,7 @@ GEMINI_API_KEY=your-gemini-key
 
 # Optional overrides. SCAN_PROVIDER picks one when both keys are set.
 SCAN_PROVIDER=gemini
-GEMINI_VISION_MODEL=gemini-2.5-flash
+GEMINI_VISION_MODEL=gemini-3.5-flash-lite
 OPENAI_VISION_MODEL=gpt-4.1-mini
 SCAN_DAILY_LIMIT=25
 
