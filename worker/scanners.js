@@ -17,15 +17,28 @@ const CONFIDENCE = ["high", "medium", "low"];
 
 export const SCAN_PROMPT =
   "Identify this sports trading card from the supplied photos. Read only visible evidence. " +
-  "Do not invent missing details. Distinguish parallels or variations only when visual evidence supports it. " +
-  "Return an empty string for unknown fields. Confidence must be high, medium, or low.";
+  "Do not invent missing details. Return an empty string for unknown fields. " +
+  "If the card is in a grading slab, read the grading label first: it states the year, set, card number, parallel and grade exactly. " +
+  "The card number is usually printed small on the back, often in a top or bottom corner. " +
+  "A serial number is stamped like 23/99; put it in serial_number. " +
+  "Parallels: name the parallel only from visual evidence (color, pattern, foil, refractor shine). " +
+  "Set parallel_confidence to high only when the card is serial-numbered, the parallel is named on the card or slab label, or it is unmistakable; " +
+  "otherwise medium or low, and list up to three other parallels it could plausibly be in parallel_alternatives (use Base for the non-parallel card). " +
+  "Confidence (overall) must be high, medium, or low.";
 
-// Whatever a model sends back, the browser gets exactly these string fields.
+// Whatever a model sends back, the browser gets exactly these fields: strings,
+// two confidences, and up to three alternative parallels (never the guessed
+// one repeated).
 export function normaliseCard(raw) {
   const card = {};
   const src = raw && typeof raw === "object" ? raw : {};
   for (const f of CARD_FIELDS) card[f] = typeof src[f] === "string" ? src[f].trim().slice(0, 200) : src[f] == null ? "" : String(src[f]).slice(0, 200);
-  card.confidence = CONFIDENCE.includes(String(src.confidence).toLowerCase()) ? String(src.confidence).toLowerCase() : "low";
+  const conf = (v) => (CONFIDENCE.includes(String(v).toLowerCase()) ? String(v).toLowerCase() : "low");
+  card.confidence = conf(src.confidence);
+  card.parallel_confidence = conf(src.parallel_confidence);
+  const guess = card.parallel.toLowerCase();
+  card.parallel_alternatives = [...new Set((Array.isArray(src.parallel_alternatives) ? src.parallel_alternatives : [])
+    .map((a) => String(a || "").trim().slice(0, 60)).filter((a) => a && a.toLowerCase() !== guess))].slice(0, 3);
   return card;
 }
 
@@ -47,6 +60,8 @@ function openai(env) {
       if (back) content.push({ type: "input_image", image_url: back, detail: "high" });
       const properties = Object.fromEntries(CARD_FIELDS.map((f) => [f, { type: "string" }]));
       properties.confidence = { type: "string", enum: CONFIDENCE };
+      properties.parallel_confidence = { type: "string", enum: CONFIDENCE };
+      properties.parallel_alternatives = { type: "array", items: { type: "string" } };
       const res = await fetch("https://api.openai.com/v1/responses", {
         method: "POST",
         headers: { authorization: "Bearer " + env.OPENAI_API_KEY, "content-type": "application/json" },
@@ -54,9 +69,9 @@ function openai(env) {
           model: env.OPENAI_VISION_MODEL || "gpt-4.1-mini",
           input: [{ role: "user", content }],
           text: { format: { type: "json_schema", name: "sports_card", strict: true, schema: {
-            type: "object", additionalProperties: false, properties, required: [...CARD_FIELDS, "confidence"],
+            type: "object", additionalProperties: false, properties, required: [...CARD_FIELDS, "confidence", "parallel_confidence", "parallel_alternatives"],
           } } },
-          max_output_tokens: 500,
+          max_output_tokens: 700,
         }),
       });
       let data;
@@ -84,10 +99,12 @@ function gemini(env) {
       }
       const properties = Object.fromEntries(CARD_FIELDS.map((f) => [f, { type: "STRING" }]));
       properties.confidence = { type: "STRING", enum: CONFIDENCE, format: "enum" };
+      properties.parallel_confidence = { type: "STRING", enum: CONFIDENCE, format: "enum" };
+      properties.parallel_alternatives = { type: "ARRAY", items: { type: "STRING" } };
       const generationConfig = {
         temperature: 0,
         responseMimeType: "application/json",
-        responseSchema: { type: "OBJECT", properties, required: [...CARD_FIELDS, "confidence"] },
+        responseSchema: { type: "OBJECT", properties, required: [...CARD_FIELDS, "confidence", "parallel_confidence"] },
         maxOutputTokens: 2048,
       };
       // 2.5 models "think" by default, and the thinking counts against the
