@@ -17,6 +17,19 @@ jobs:
       # nothing is fetched and no lockfile can break the run.
       - run: npm test
 
+  # Builds the Worker the way Cloudflare does (esbuild) and checks the page
+  # still runs afterwards. Kept apart so the unit job needs no install.
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run test:bundle
+
   browser:
     runs-on: ubuntu-latest
     steps:
