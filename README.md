@@ -395,14 +395,21 @@ whether a report came from the build you just shipped.
 | --- | --- | --- | --- |
 | `SUPABASE_URL` | `wrangler.toml` `[vars]` | yes | Supabase project address |
 | `SUPABASE_PUBLISHABLE_KEY` | `wrangler.toml` `[vars]` | yes | Browser-side Supabase key |
-| `OPENAI_API_KEY` | Wrangler **secret** | no | Enables the card scanner |
+| `GEMINI_API_KEY` | Wrangler **secret** | no | Enables the card scanner with Google Gemini (free tier available) |
+| `OPENAI_API_KEY` | Wrangler **secret** | no | Enables the card scanner with OpenAI |
+| `SCAN_PROVIDER` | `wrangler.toml` `[vars]` | no | `gemini` or `openai`. Unset: whichever key exists, OpenAI if both |
+| `GEMINI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gemini-2.5-flash` |
 | `OPENAI_VISION_MODEL` | `wrangler.toml` `[vars]` | no | Defaults to `gpt-4.1-mini` |
 | `SCAN_DAILY_LIMIT` | `wrangler.toml` `[vars]` | no | Scans per account per day, default 25 |
 
 The Supabase URL and publishable key live in `wrangler.toml` on purpose: the
 publishable key is designed for browser clients, and row-level security is what
-actually protects each collection. `OPENAI_API_KEY` is a real secret and must
-never go in `wrangler.toml`.
+actually protects each collection. `GEMINI_API_KEY` and `OPENAI_API_KEY` are
+real secrets and must never go in `wrangler.toml`.
+
+Gemini's free tier has lower rate limits, and Google may use what is sent on it
+to improve its products. For photos of trading cards that is usually fine; if
+it is not, use a paid Gemini key or OpenAI instead.
 
 Without `OPENAI_API_KEY` the app still works. **Add card** opens the card form,
 which takes photos itself and offers a camera-first capture flow — photograph

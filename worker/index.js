@@ -1,4 +1,5 @@
 import { maxBuy } from "./pricing.js";
+import { scanProvider } from "./scanners.js";
 
 // Single source of truth for the build. Names the service-worker cache and is
 // stamped onto error reports so a report can be tied to the code that produced
@@ -65,7 +66,7 @@ return `<!doctype html>
   <nav class="mobile-nav" aria-label="App navigation"><a href="/" class="${route==='home'?'active':''}"><b>⌂</b>Home</a><a href="/collection" class="${route==='collection'?'active':''}"><b>▦</b>Collection</a><a href="/feed" class="${route==='feed'?'active':''}"><b>◈</b>Feed</a><a href="/search" class="${route==='search'?'active':''}"><b>⌕</b>Search</a><a href="/account" class="${route==='account'?'active':''}"><b>●</b>Account</a></nav>
   <div class="backdrop" id="backdrop"><section class="modal" id="modal"></section></div>
   <script>
-    const SUPABASE_URL=${JSON.stringify(env.SUPABASE_URL || env.supabase_url || "")},SUPABASE_KEY=${JSON.stringify(env.SUPABASE_PUBLISHABLE_KEY || env.supabase_publishable_key || "")},SCAN_AI=${env.OPENAI_API_KEY ? "true" : "false"},APP_VERSION=${JSON.stringify(VERSION)},SHOWCASE_HANDLE_FROM_URL=${JSON.stringify(handle)};
+    const SUPABASE_URL=${JSON.stringify(env.SUPABASE_URL || env.supabase_url || "")},SUPABASE_KEY=${JSON.stringify(env.SUPABASE_PUBLISHABLE_KEY || env.supabase_publishable_key || "")},SCAN_AI=${scanProvider(env) ? "true" : "false"},APP_VERSION=${JSON.stringify(VERSION)},SHOWCASE_HANDLE_FROM_URL=${JSON.stringify(handle)};
     ${maxBuy.toString()}
     let SHOWCASE_HANDLE=SHOWCASE_HANDLE_FROM_URL;
     // Signed in, "Account" is your own profile page; every setting lives at
@@ -2329,7 +2330,8 @@ export default {
     if (path === "/sw.js") return new Response("const CACHE='the-database-" + VERSION + "';self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/','/collection','/feed','/notices','/account','/settings','/reset-password']))) });self.addEventListener('activate',e=>e.waitUntil(Promise.all([clients.claim(),caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))])));self.addEventListener('fetch',e=>{if(e.request.method==='GET')e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)))})", {headers:{"content-type":"application/javascript","cache-control":"no-cache"}});
     if (path === "/api/scan-card" && request.method === "POST") {
       const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers:{"content-type":"application/json","cache-control":"no-store"}});
-      if (!env.OPENAI_API_KEY) return json({error:"Automatic recognition is not configured yet. Add OPENAI_API_KEY as a Cloudflare secret."}, 503);
+      const scanner = scanProvider(env);
+      if (!scanner) return json({error:"Automatic recognition is not configured yet. Add GEMINI_API_KEY (free) or OPENAI_API_KEY as a Cloudflare secret."}, 503);
       const auth = request.headers.get("authorization") || "";
       if (!auth.startsWith("Bearer ")) return json({error:"Sign in before using automatic recognition."}, 401);
       const supabaseUrl = env.SUPABASE_URL || env.supabase_url || "";
@@ -2343,7 +2345,7 @@ export default {
       let input;
       try { input = await request.json(); } catch (e) { return json({error:"The scanner received an invalid request."}, 400); }
       if (!input.front || !String(input.front).startsWith("data:image/")) return json({error:"A front photo is required."}, 400);
-      // Per-user daily cap so one account cannot run up the OpenAI bill.
+      // Per-user daily cap so one account cannot run up the bill (or use up a free tier).
       const dailyLimit = Number(env.SCAN_DAILY_LIMIT) > 0 ? Number(env.SCAN_DAILY_LIMIT) : 25;
       const restHeaders = {apikey:supabaseKey, authorization:auth, "content-type":"application/json"};
       const since = new Date(Date.now() - 86400000).toISOString();
@@ -2357,32 +2359,10 @@ export default {
       // Logged before the call: the cost is incurred whether or not recognition succeeds.
       const logRes = await fetch(supabaseUrl + "/rest/v1/scan_events", {method:"POST", headers:Object.assign({Prefer:"return=minimal"}, restHeaders), body:JSON.stringify({user_id:user.id})});
       if (!logRes.ok) return json({error:"The scan could not be recorded, so it was not run. Try again in a moment."}, 503);
-      const content = [
-        {type:"input_text", text:"Identify this sports trading card from the supplied photos. Read only visible evidence. Do not invent missing details. Distinguish parallels or variations only when visual evidence supports it. Return an empty string for unknown fields. Confidence must be high, medium, or low."},
-        {type:"input_image", image_url:input.front, detail:"high"}
-      ];
-      if (input.back && String(input.back).startsWith("data:image/")) content.push({type:"input_image", image_url:input.back, detail:"high"});
-      const aiResponse = await fetch("https://api.openai.com/v1/responses", {
-        method:"POST",
-        headers:{"authorization":"Bearer " + env.OPENAI_API_KEY,"content-type":"application/json"},
-        body:JSON.stringify({
-          model:env.OPENAI_VISION_MODEL || "gpt-4.1-mini",
-          input:[{role:"user",content}],
-          text:{format:{type:"json_schema",name:"sports_card",strict:true,schema:{type:"object",additionalProperties:false,properties:{
-            player:{type:"string"},year:{type:"string"},set:{type:"string"},number:{type:"string"},parallel:{type:"string"},sport:{type:"string"},team:{type:"string"},grade:{type:"string"},serial_number:{type:"string"},confidence:{type:"string",enum:["high","medium","low"]}
-          },required:["player","year","set","number","parallel","sport","team","grade","serial_number","confidence"]}}},
-          max_output_tokens:500
-        })
-      });
-      const aiText = await aiResponse.text();
-      let aiData;
-      try { aiData = JSON.parse(aiText); } catch (e) { return json({error:"The recognition service returned an unreadable response."}, 502); }
-      if (!aiResponse.ok) return json({error:(aiData.error && aiData.error.message) || "Card recognition failed."}, aiResponse.status);
-      const outputText = (aiData.output || []).flatMap(item => item.content || []).find(item => item.type === "output_text");
-      if (!outputText || !outputText.text) return json({error:"No card details were returned. Try clearer front and back photos."}, 422);
-      let card;
-      try { card = JSON.parse(outputText.text); } catch (e) { return json({error:"The suggested card details could not be read."}, 502); }
-      return json({card});
+      const back = input.back && String(input.back).startsWith("data:image/") ? input.back : null;
+      const result = await scanner.identify(input.front, back);
+      if (result.error) return json({error:result.error}, result.status || 502);
+      return json({card:result.card});
     }
     // /pricing became inline pricing; /scan was folded into the collection.
     // Both stay pointed somewhere useful for bookmarks, cached service-worker
