@@ -2983,6 +2983,11 @@ const PUBLIC_ROWS = [
     await page.waitForSelector("#snapInput", { state: "attached" });
     check("the budget starts at $0 of $300", (await page.locator(".budget-line").textContent()).replace(/\s+/g, " ").trim(), "$0.00 of $300.00");
     await page.setInputFiles("#snapInput", { name: "card.png", mimeType: "image/png", buffer: PNG });
+    await page.waitForSelector("#snapBackInput", { state: "attached" });
+    check("after the front it asks for the back", (await page.locator(".show-name").textContent()).trim(), "Now the back");
+    check("Bought waits for the back", await page.locator("#showBought").isDisabled(), true);
+    check("Pass does not", await page.locator("#showPass").isEnabled(), true);
+    await page.setInputFiles("#snapBackInput", { name: "back.png", mimeType: "image/png", buffer: PNG });
     await page.waitForSelector(".maxbuy-num:not(.loading)");
     check("an unsure parallel is priced both ways", compsBodies[0].card.parallel + "|" + compsBodies[0].readings.join(","), "Silver|Base");
     check("the card is named", (await page.locator(".show-name").textContent()).trim(), "2023 Panini Prizm Victor Wembanyama");
@@ -3013,40 +3018,36 @@ const PUBLIC_ROWS = [
     check("no errors buying a card", errors, []);
     await context.close();
   }
-  // The year is usually only on the back: a front-only scan with no year says
-  // so, the back can be added afterwards (or picked with the front), and a
-  // wrong read can be edited into the typed search.
+  // Both sides are required: the front starts a card and asks for the back,
+  // both photos go to the scanner, two library photos go at once, a wrong
+  // read can be edited into the typed search, and a bad photo says so.
   {
     const { context, page, errors } = await signedIn("/show");
     const scanBodies = [];
     await page.route("**/api/scan-card", (r) => { const b = JSON.parse(r.request().postData()); scanBodies.push(b);
-      const card = b.back ? { ...SCANNED, parallel: "Base", parallel_confidence: "high", parallel_alternatives: [] } : { ...SCANNED, year: "", number: "", parallel: "Base", parallel_confidence: "high", parallel_alternatives: [] };
-      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ card }) }); });
+      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ card: { ...SCANNED, parallel: "Base", parallel_confidence: "high", parallel_alternatives: [] } }) }); });
     await page.route("**/api/comps", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ results: [result("Base", 10)] }) }));
     await page.waitForSelector("#snapInput", { state: "attached" });
     check("the snap button lets two photos be picked at once", await page.locator("#snapInput").getAttribute("multiple"), "");
+    check("and asks for the front", (await page.locator(".snap-btn").first().textContent()).trim(), "Snap front");
     await page.setInputFiles("#snapInput", { name: "front.png", mimeType: "image/png", buffer: PNG });
-    await page.waitForSelector(".maxbuy-num:not(.loading)");
-    check("a front-only scan sends no back", scanBodies[0].back, undefined);
-    check("with no year, it asks for the back", (await page.locator("#showIdent .show-warn").textContent()).includes("Add the back"), true);
-    check("how long it took is shown", /Photo [0-9.]+s · read [0-9.]+s · priced [0-9.]+s/.test(await page.locator(".show-time").textContent()), true);
+    await page.waitForSelector("#snapBackInput", { state: "attached" });
+    await page.waitForTimeout(300);
+    check("nothing is scanned until the back is in", scanBodies.length, 0);
     await page.setInputFiles("#snapBackInput", { name: "back.png", mimeType: "image/png", buffer: PNG });
-    await page.waitForFunction(() => document.querySelector(".show-name") && document.querySelector(".show-name").textContent.startsWith("2023"));
-    check("adding the back re-reads the card with both photos", !!(scanBodies[1] && scanBodies[1].front && scanBodies[1].back), true);
-    check("the year from the back is used", (await page.locator(".show-name").textContent()).trim(), "2023 Panini Prizm Victor Wembanyama");
-    check("the warning goes", await page.locator("#showIdent .show-warn").count(), 0);
-    check("and the add-back button goes", await page.locator("#snapBackInput").count(), 0);
+    await page.waitForSelector(".maxbuy-num:not(.loading)");
+    check("front and back go to the scanner together", !!(scanBodies[0] && scanBodies[0].front && scanBodies[0].back), true);
+    check("how long it took is shown", /Photos [0-9.]+s · read [0-9.]+s · priced [0-9.]+s/.test(await page.locator(".show-time").textContent()), true);
     await page.click("#showFix");
     check("Edit puts the read into the search box", await page.inputValue("#showQuery"), "2023 Panini Prizm Victor Wembanyama #136");
     await page.setInputFiles("#snapInput", [{ name: "f.png", mimeType: "image/png", buffer: PNG }, { name: "b.png", mimeType: "image/png", buffer: PNG }]);
-    await page.waitForFunction((n) => true, scanBodies.length);
-    await page.waitForSelector(".maxbuy-num:not(.loading)");
-    await page.waitForTimeout(200);
-    check("picking two photos sends front and back together", !!(scanBodies.at(-1).front && scanBodies.at(-1).back), true);
+    await page.waitForFunction((n) => document.querySelector(".maxbuy-num:not(.loading)") && true, null);
+    await page.waitForTimeout(400);
+    check("picking two photos sends front and back together", scanBodies.length === 2 && !!(scanBodies[1].front && scanBodies[1].back), true);
     await page.setInputFiles("#snapInput", { name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a photo") });
     await page.waitForFunction(() => document.querySelector("#showMaxBuy").textContent.includes("could not be opened"));
     check("a photo that will not open says so instead of doing nothing", (await page.locator("#showMaxBuy").textContent()).includes("Try taking it again"), true);
-    check("no errors with the back photo", errors, []);
+    check("no errors with front and back", errors, []);
     await context.close();
   }
   {
