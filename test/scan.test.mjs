@@ -9,7 +9,7 @@ const env = {
 };
 
 const PNG = "data:image/jpeg;base64,AAAA";
-let calls;
+let calls, lastGemini, geminiStatus = 200, geminiCard = null;
 
 function mockFetch({ scanCount = 0, tableMissing = false, logFails = false, openaiCard = null }) {
   calls = [];
@@ -24,6 +24,14 @@ function mockFetch({ scanCount = 0, tableMissing = false, logFails = false, open
     }
     if (u.includes("/rest/v1/scan_events"))
       return new Response("", { status: logFails ? 401 : 201 });
+    if (u.includes("generativelanguage.googleapis.com")) {
+      lastGemini = { url: u, headers: opts.headers, body: JSON.parse(opts.body) };
+      if (geminiStatus !== 200) return new Response(JSON.stringify({ error: { message: "quota" } }), { status: geminiStatus });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [
+        { text: "thinking...", thought: true },
+        { text: JSON.stringify(geminiCard || { player: "Victor Wembanyama", year: "2023", set: "Prizm", number: "136", parallel: "Silver", sport: "Basketball", team: "Spurs", grade: "Raw", serial_number: "", confidence: "HIGH" }) },
+      ] } }] }), { status: 200 });
+    }
     if (u.includes("api.openai.com"))
       return new Response(JSON.stringify({
         output: [{ content: [{ type: "output_text", text: JSON.stringify(openaiCard || { player: "Aaron Judge", year: "2024", set: "Topps Chrome", number: "#50", parallel: "Base", sport: "Baseball", team: "New York Yankees", grade: "Raw", serial_number: "", confidence: "high" }) }] }],
@@ -35,7 +43,7 @@ function mockFetch({ scanCount = 0, tableMissing = false, logFails = false, open
 const scan = (extraEnv = {}) => worker.fetch(new Request("https://x/api/scan-card", {
   method: "POST",
   headers: { authorization: "Bearer token-xyz", "content-type": "application/json" },
-  body: JSON.stringify({ front: PNG }),
+  body: JSON.stringify(extraEnv.__body || { front: PNG }),
 }), { ...env, ...extraEnv });
 
 let failed = false;
@@ -90,5 +98,66 @@ const countCall = calls.find(c => c.includes("scan_events?select=id"));
 check("count query filters by user", countCall.includes("user_id=eq.user-abc"), true);
 check("count query filters by created_at", countCall.includes("created_at=gte."), true);
 
+// ---- Gemini, and choosing a provider ----------------------------------------
+const GEM = { OPENAI_API_KEY: undefined, GEMINI_API_KEY: "gem-test" };
+const BACK = "data:image/png;base64,BBBB";
+
+mockFetch({});
+res = await scan({ ...GEM, __body: { front: PNG, back: BACK } });
+check("gemini alone is used when it is the only key", res.status, 200);
+let gbody = await res.json();
+check("gemini's card comes back", gbody.card && gbody.card.player, "Victor Wembanyama");
+check("its thinking text is not mistaken for the answer", gbody.card && gbody.card.set, "Prizm");
+check("confidence is normalised to lower case", gbody.card && gbody.card.confidence, "high");
+check("no OpenAI call", calls.some((c) => c.includes("openai")), false);
+check("the key goes in a header, not the address", lastGemini.headers["x-goog-api-key"], "gem-test");
+check("and not in the URL", lastGemini.url.includes("gem-test"), false);
+check("the default model is gemini-2.5-flash", lastGemini.url.includes("/models/gemini-2.5-flash:generateContent"), true);
+const gparts = lastGemini.body.contents[0].parts;
+check("front and back are both sent", gparts.filter((p) => p.inline_data).length, 2);
+check("as raw base64 with their type", gparts[1].inline_data.mime_type + " " + gparts[1].inline_data.data, "image/jpeg AAAA");
+check("a JSON answer is required", lastGemini.body.generationConfig.responseMimeType, "application/json");
+check("thinking is switched off on 2.5 Flash", lastGemini.body.generationConfig.thinkingConfig.thinkingBudget, 0);
+check("the scan was logged before calling Gemini",
+  calls.indexOf("POST /rest/v1/scan_events") < calls.findIndex((c) => c.includes("generativelanguage")), true);
+
+mockFetch({});
+await scan({ ...GEM, GEMINI_VISION_MODEL: "gemini-3.5-flash" });
+check("the model can be changed", lastGemini.url.includes("/models/gemini-3.5-flash:"), true);
+check("and other models are not sent a 2.5-only setting", "thinkingConfig" in lastGemini.body.generationConfig, false);
+
+mockFetch({});
+res = await scan({ GEMINI_API_KEY: "gem-test", SCAN_PROVIDER: "gemini" });
+check("SCAN_PROVIDER=gemini wins when both keys are set", calls.some((c) => c.includes("generativelanguage")), true);
+check("and OpenAI is not called", calls.some((c) => c.includes("openai")), false);
+
+mockFetch({});
+res = await scan({ GEMINI_API_KEY: "gem-test" });
+check("with both keys and no choice, OpenAI stays the default", calls.some((c) => c.includes("openai")), true);
+
+mockFetch({});
+res = await scan({ OPENAI_API_KEY: undefined, SCAN_PROVIDER: "gemini" });
+check("choosing gemini without its key is reported as not set up", res.status, 503);
+check("and says which key to add", (await res.json()).error.includes("GEMINI_API_KEY"), true);
+
+geminiStatus = 429; mockFetch({});
+res = await scan(GEM);
+check("a used-up free tier is a 429", res.status, 429);
+check("with a plain explanation", (await res.json()).error.includes("free scanner"), true);
+geminiStatus = 200;
+
+geminiCard = { player: "  Someone  ", year: 2024, confidence: "certain" }; mockFetch({});
+res = await scan(GEM);
+gbody = await res.json();
+check("missing fields come back as empty strings", gbody.card.team, "");
+check("numbers come back as text", gbody.card.year, "2024");
+check("an unknown confidence counts as low", gbody.card.confidence, "low");
+check("text is trimmed", gbody.card.player, "Someone");
+geminiCard = null;
+
+mockFetch({});
+res = await scan({ ...GEM, __body: { front: "data:image/jpeg;base64,not base64!" } });
+check("an unreadable photo is refused before calling Gemini", calls.some((c) => c.includes("generativelanguage")), false);
 console.log(failed ? "\nFAILED" : "\nAll scan-limit checks passed");
 process.exit(failed ? 1 : 0);
+
