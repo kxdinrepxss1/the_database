@@ -1,5 +1,7 @@
 import { maxBuy } from "./pricing.js";
 import { scanProvider } from "./scanners.js";
+import { getComps, compsProviders, cardFromText } from "./comps/index.js";
+import { cardKey, words as compWords, confidenceFor, checkSoldUrl } from "./comps/match.js";
 
 // Single source of truth for the build. Names the service-worker cache and is
 // stamped onto error reports so a report can be tied to the code that produced
@@ -2328,6 +2330,77 @@ export default {
       return new Response(bytes, {headers:{"content-type":type,"cache-control":"public, max-age=31536000, immutable"}});
     }
     if (path === "/sw.js") return new Response("const CACHE='the-database-" + VERSION + "';self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/','/collection','/feed','/notices','/account','/settings','/reset-password']))) });self.addEventListener('activate',e=>e.waitUntil(Promise.all([clients.claim(),caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))])));self.addEventListener('fetch',e=>{if(e.request.method==='GET')e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)))})", {headers:{"content-type":"application/javascript","cache-control":"no-cache"}});
+    // Comps for one card, or for a typed search. Up to three "readings" of the
+    // same card (its parallel, and the alternatives when the parallel is
+    // unsure) come back together, so Show mode can price the doubt. Each
+    // result is saved for 24 hours in the collector's own comps_snapshots, so
+    // looking at the same card again costs no eBay call.
+    if (path === "/api/comps" && request.method === "POST") {
+      const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers:{"content-type":"application/json","cache-control":"no-store"}});
+      if (!compsProviders(env).length) return json({error:"Comps are not set up yet. Add EBAY_CLIENT_ID and EBAY_CLIENT_SECRET as Cloudflare secrets."}, 503);
+      const auth = request.headers.get("authorization") || "";
+      if (!auth.startsWith("Bearer ")) return json({error:"Sign in to look up comps."}, 401);
+      const supabaseUrl = env.SUPABASE_URL || env.supabase_url || "";
+      const supabaseKey = env.SUPABASE_PUBLISHABLE_KEY || env.supabase_publishable_key || "";
+      if (!supabaseUrl || !supabaseKey) return json({error:"Account service is not configured."}, 503);
+      const userCheck = await fetch(supabaseUrl + "/auth/v1/user", {headers:{apikey:supabaseKey, authorization:auth}});
+      let user = null;
+      try { user = userCheck.ok ? await userCheck.json() : null; } catch (e) {}
+      if (!user || !user.id) return json({error:"Your session expired. Sign in again and retry."}, 401);
+      let input;
+      try { input = await request.json(); } catch (e) { return json({error:"Invalid request."}, 400); }
+      const typed = typeof input.query === "string" && input.query.trim();
+      let jobs;
+      if (typed) {
+        const text = input.query.trim().slice(0, 100);
+        jobs = [{ reading: "", card: cardFromText(text), key: "q:" + compWords(text).join("-"), query: text }];
+      } else {
+        const card = input.card && typeof input.card === "object" ? input.card : null;
+        if (!card || !(card.player || card.number)) return json({error:"Give the card's player or number, or type a search."}, 400);
+        const readings = [...new Set([card.parallel || "Base", ...(Array.isArray(input.readings) ? input.readings : [])].map((r) => String(r || "Base").trim().slice(0, 60)))].slice(0, 3);
+        jobs = readings.map((r) => { const c = { ...card, parallel: r }; return { reading: r, card: c, key: cardKey(c) }; });
+      }
+      const rest = {apikey:supabaseKey, authorization:auth, "content-type":"application/json"};
+      const since = new Date(Date.now() - 86400000).toISOString();
+      // Cached first. A missing table (setup.sql not re-run) just means no cache.
+      await Promise.all(jobs.map(async (job) => {
+        try {
+          const r = await fetch(supabaseUrl + "/rest/v1/comps_snapshots?select=*&limit=1&order=fetched_at.desc&card_key=eq." + encodeURIComponent(job.key) + "&fetched_at=gte." + encodeURIComponent(since), {headers:rest});
+          const rows = r.ok ? await r.json() : [];
+          if (rows[0]) job.cached = rows[0];
+        } catch (e) {}
+      }));
+      const misses = jobs.filter((j) => !j.cached);
+      if (misses.length) {
+        // eBay allows one app 5,000 searches a day, shared by every collector, so
+        // each collector gets a share (counted from their own saved lookups).
+        const limit = Number(env.COMPS_DAILY_LIMIT) > 0 ? Number(env.COMPS_DAILY_LIMIT) : 300;
+        try {
+          const c = await fetch(supabaseUrl + "/rest/v1/comps_snapshots?select=id&limit=1&fetched_at=gte." + encodeURIComponent(since), {headers:{...rest, Prefer:"count=exact"}});
+          const used = Number((c.headers.get("content-range") || "").split("/")[1]);
+          if (c.ok && Number.isFinite(used) && used + misses.length > limit) return json({error:"You have used today's " + limit + " comps lookups. Cards you have already looked up today still work."}, 429);
+        } catch (e) {}
+      }
+      try {
+        const results = await Promise.all(jobs.map(async (job) => {
+          if (job.cached) {
+            const row = job.cached;
+            return { reading: job.reading, provider: row.provider, basis: row.basis, query: row.query, n: row.n, median: row.median === null ? null : Number(row.median), low: row.low === null ? null : Number(row.low), high: row.high === null ? null : Number(row.high), confidence: confidenceFor(row.n), samples: row.samples || [], checkSoldUrl: checkSoldUrl(row.query || ""), cached: true, fetchedAt: row.fetched_at };
+          }
+          const res = await getComps(job.card, env, { query: job.query });
+          try {
+            await fetch(supabaseUrl + "/rest/v1/comps_snapshots", {method:"POST", headers:{...rest, Prefer:"return=minimal"}, body:JSON.stringify({
+              user_id:user.id, card_key:job.key, provider:res.provider, basis:res.basis, query:res.query,
+              n:res.n, median:res.median, low:res.low, high:res.high, samples:res.samples,
+            })});
+          } catch (e) {}
+          return { reading: job.reading, ...res, cached: false };
+        }));
+        return json({ results });
+      } catch (e) {
+        return json({error: e.message || "Comps lookup failed."}, e.status || 502);
+      }
+    }
     if (path === "/api/scan-card" && request.method === "POST") {
       const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers:{"content-type":"application/json","cache-control":"no-store"}});
       const scanner = scanProvider(env);
