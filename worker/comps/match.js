@@ -6,7 +6,8 @@
 // buy price confidently wrong. So matching is strict, and when in doubt a
 // listing is left out.
 
-const GRADERS = ["psa", "bgs", "sgc", "cgc", "beckett", "csg", "hga", "tag", "isa", "graded"];
+// Graders large and small: a slab from any of them is not a raw card.
+const GRADERS = ["psa", "bgs", "sgc", "cgc", "beckett", "csg", "hga", "tag", "isa", "gma", "ksa", "pgi", "mnt", "ace", "rcg", "fcg", "bvg", "bccg", "pca", "graded", "slab", "slabbed"];
 
 // Listings that are never one copy of one card.
 const NOT_A_SINGLE = [
@@ -119,17 +120,17 @@ export function rejectReason(title, card) {
   if (sw.some((w) => !t.includes(w))) return "different set";
   const serial = serialOf(card);
   if (serial && !t.includes(serial)) return "different print run";
-  if (!serial && /\/\d{1,4}\b/.test(t.join(" ")) && isBase(card.parallel)) return "numbered parallel";
-  if (isBase(card.parallel)) {
-    // Words that belong to the card itself never count against a listing:
-    // its set ("Prizm"), player and team, and anything typed into a search.
-    const own = new Set([...sw, ...words(card.player), ...words(card.team), ...(card.typedWords || [])]);
-    const hit = PARALLEL_WORDS.find((w) => !own.has(w) && t.includes(w));
-    if (hit) return "a parallel (" + hit + ")";
-  } else {
-    const pw = words(card.parallel);
-    if (pw.some((w) => !t.includes(w))) return "different parallel";
-  }
+  // An unnumbered card is never priced off a numbered parallel of it.
+  if (!serial && /\/\d{1,4}\b/.test(t.join(" "))) return "numbered parallel";
+  // Words that belong to the card itself never count against a listing: its
+  // set ("Prizm"), player and team, its own parallel, and anything typed into
+  // a search. Any OTHER parallel word means another parallel: a plain
+  // Refractor is not a Green Refractor, and base is not either.
+  const pw = isBase(card.parallel) ? [] : words(card.parallel);
+  if (pw.some((w) => !t.includes(w))) return "different parallel";
+  const own = new Set([...sw, ...pw, ...words(card.player), ...words(card.team), ...(card.typedWords || [])]);
+  const hit = PARALLEL_WORDS.find((w) => !own.has(w) && t.includes(w));
+  if (hit) return (isBase(card.parallel) ? "a parallel (" : "a different parallel (") + hit + ")";
   const g = parseGrade(card.grade);
   const titleGrader = t.find((w) => GRADERS.includes(w));
   if (g) {

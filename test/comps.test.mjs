@@ -29,6 +29,14 @@ check("a graded copy is not a comp for raw", keep("2023 Panini Prizm Victor Wemb
 const silver = { ...wemby, parallel: "Silver" };
 check("for a Silver card, a Silver listing matches", keep("2023 Panini Prizm Victor Wembanyama #136 Silver Prizm RC", silver), "");
 check("and a base listing does not", keep("2023 Panini Prizm Victor Wembanyama #136 RC", silver), "different parallel");
+// From a live lookup: a plain Refractor was being priced with Green Refractors.
+const harperRef = { player: "Bryce Harper", year: "2012", set: "Bowman Chrome", number: "214", parallel: "Refractor", grade: "Raw" };
+check("a plain Refractor matches a plain Refractor", keep("2012 Bowman Chrome Bryce Harper #214 Refractor RC", harperRef), "");
+check("but not a Green Refractor", keep("2012 Bowman Chrome - Bryce Harper #214 Green Refractor (RC)", harperRef), "a different parallel (green)");
+check("and a Green Refractor card still matches Green Refractors",
+  keep("2012 Bowman Chrome Green Refractor Bryce Harper #214 RC", { ...harperRef, parallel: "Green Refractor" }), "");
+check("an unnumbered parallel is not priced off a numbered one", keep("2012 Bowman Chrome Bryce Harper #214 Refractor /500", harperRef), "numbered parallel");
+check("a GMA slab is not a raw card", keep("2012 Bowman Chrome Bryce Harper #214 Refractor GMA 8.5 NM-MT+ ROOKIE", harperRef), "graded");
 const greenWave = { ...wemby, parallel: "Green Wave" };
 check("every word of a parallel must be there", keep("2023 Panini Prizm Victor Wembanyama #136 Green Prizm", greenWave), "different parallel");
 
