@@ -3011,7 +3011,10 @@ const PUBLIC_ROWS = [
     check("the card is saved as For sale", saved && saved.collection_status, "For sale");
     check("with what was paid, the confirmed parallel and today's batch",
       saved && [saved.purchase_price, saved.parallel, saved.batch_id], [12, "Silver", backend.batches[0].id]);
+    check("with both photos and both thumbnails", saved && [!!saved.front_image_path, !!saved.back_image_path, !!saved.front_thumb_path, !!saved.back_thumb_path], [true, true, true, true]);
+    for (let i = 0; i < 20 && !(backend.showLookups.at(-1) || {}).card_id; i++) await page.waitForTimeout(200);
     const logged = backend.showLookups.at(-1);
+    check("the log points at the saved card", logged.card_id, saved && saved.id);
     check("the purchase is logged with its max buy", [logged.decision, logged.price_paid, logged.max_buy, logged.card.chosen_parallel],
       ["bought", 12, Number(expectMax(40).slice(1)), "Silver"]);
     check("the log lists it", (await page.locator("#showLog").textContent()).includes("Bought $12.00"), true);
@@ -3040,6 +3043,25 @@ const PUBLIC_ROWS = [
     check("how long it took is shown", /Photos [0-9.]+s · read [0-9.]+s · priced [0-9.]+s/.test(await page.locator(".show-time").textContent()), true);
     await page.click("#showFix");
     check("Edit puts the read into the search box", await page.inputValue("#showQuery"), "2023 Panini Prizm Victor Wembanyama #136");
+    // Fixing the year and looking it up keeps the photos, and Bought saves the
+    // corrected fields with them.
+    await page.fill("#showQuery", "2024 Panini Prizm Victor Wembanyama #136");
+    await page.click('#showSearch button[type="submit"]');
+    await page.waitForSelector(".maxbuy-num:not(.loading)");
+    check("the photo stays after a typed fix", await page.locator("#showIdent .show-thumb").count(), 1);
+    await page.click("#showBought");
+    await page.fill("#boughtPrice", "5");
+    await page.click('#boughtForm button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector("#showMessage").textContent.includes("Added Victor Wembanyama"));
+    await page.waitForTimeout(1000);
+    const fixed = backend.cards.find((c) => c.year === 2024 && c.player === "Victor Wembanyama");
+    check("the fixed card keeps the scanned player and set with the typed year and number", fixed && [fixed.card_set, fixed.card_number], ["Panini Prizm", "136"]);
+    check("and saves both photos", fixed && [!!fixed.front_image_path, !!fixed.back_image_path], [true, true]);
+    await page.waitForFunction(() => true);
+    for (let i = 0; i < 20 && !((backend.showLookups || []).at(-1) || {}).card_id; i++) await page.waitForTimeout(200);
+    check("its log row points at it", (backend.showLookups || []).at(-1).card_id, fixed && fixed.id);
+    backend.showLookups = (backend.showLookups || []).filter((l) => l.price_paid !== 5);
+    backend.cards = backend.cards.filter((c) => c !== fixed);
     await page.setInputFiles("#snapInput", [{ name: "f.png", mimeType: "image/png", buffer: PNG }, { name: "b.png", mimeType: "image/png", buffer: PNG }]);
     await page.waitForFunction((n) => document.querySelector(".maxbuy-num:not(.loading)") && true, null);
     await page.waitForTimeout(400);
