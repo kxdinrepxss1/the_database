@@ -6,7 +6,7 @@ import { cardKey, words as compWords, confidenceFor, checkSoldUrl } from "./comp
 // Single source of truth for the build. Names the service-worker cache and is
 // stamped onto error reports so a report can be tied to the code that produced
 // it. Bump it whenever the client script changes.
-const VERSION = "v38";
+const VERSION = "v39";
 
 // App icons, base64 PNG except the SVG. Generated from the header mark by
 // test/build-icons.mjs -- edit that and re-run it rather than editing these.
@@ -307,7 +307,7 @@ return `<!doctype html>
               // Photo paths are assigned during upload; carry them back so the
               // live card is not re-uploading the same images next time.
               let live=customCards.find(c=>String(c.id)===op.cardId);
-              if(live){live.frontImagePath=op.card.frontImagePath;live.backImagePath=op.card.backImagePath}
+              if(live){live.frontImagePath=op.card.frontImagePath;live.backImagePath=op.card.backImagePath;live.frontThumbPath=op.card.frontThumbPath;live.backThumbPath=op.card.backThumbPath}
             }
             outbox.shift();lastSyncError='';saveOutbox();renderSyncStatus();
           }catch(err){
@@ -2325,7 +2325,7 @@ return `<!doctype html>
     }
     function resetShow(){
       if(show.ctl)try{show.ctl.abort()}catch(e){}
-      Object.assign(show,{phase:'idle',card:null,photo:null,thumb:null,photoBack:null,thumbBack:null,frontJob:null,timing:null,results:null,chosen:null,typed:'',ctl:null,error:''});
+      Object.assign(show,{phase:'idle',card:null,photo:null,thumb:null,photoBack:null,thumbBack:null,frontJob:null,scanned:null,timing:null,results:null,chosen:null,typed:'',ctl:null,error:''});
       $('#boughtForm').classList.add('hidden');$('#showQuery').value='';$('#showMessage').textContent='';
       paintShow();
     }
@@ -2397,17 +2397,18 @@ return `<!doctype html>
         show.phase='error';show.error=err.message+' You can type the card instead.';paintShow();
       }
     }
-    async function logShowLookup(decision,paid,cardId){
+    async function logShowLookup(decision,paid,cardId,cardSaved){
       let rows=readingPrices(),pick=show.chosen?rows.find(x=>x.r.reading===show.chosen):null,
           priced=rows.filter(x=>x.mb),use=pick&&pick.mb?pick:(priced.length?priced.reduce((a,b)=>a.mb.maxBuy<=b.mb.maxBuy?a:b):null),
           name=show.card?[show.card.year,show.card.player,show.chosen&&show.chosen!=='Base'?show.chosen:''].filter(Boolean).join(' '):show.typed;
       show.log.unshift({name:name||'Card',decision,paid:paid||0});
+      // Everything is read from the screen now: it is reset before this sends.
+      let row={user_id:session.user.id,batch_id:show.batchId||null,decision,price_paid:decision==='bought'?paid:null,card_id:cardId||null,
+          card:Object.assign({},show.card||(show.scanned?Object.assign({},show.scanned,{query:show.typed}):{query:show.typed}),{chosen_parallel:show.chosen||null}),
+          est_sale:use?Math.round(use.sale*100)/100:null,max_buy:use?use.mb.maxBuy:null};
       try{
-        await sb('/rest/v1/show_lookups',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify({
-          user_id:session.user.id,batch_id:show.batchId||null,decision,price_paid:decision==='bought'?paid:null,card_id:cardId||null,
-          card:Object.assign({},show.card||{query:show.typed},{chosen_parallel:show.chosen||null}),
-          est_sale:use?Math.round(use.sale*100)/100:null,max_buy:use?use.mb.maxBuy:null
-        })});
+        if(cardSaved&&!(await cardSaved))row.card_id=null;
+        await sb('/rest/v1/show_lookups',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(row)});
       }catch(err){reportError('show-log',err)}
     }
     async function ensureShowBatch(){
@@ -2421,17 +2422,45 @@ return `<!doctype html>
       }catch(err){reportError('show-batch',err)}
       return show.batchId;
     }
+    // Typed text such as "2026 Topps Heavy Lumber Sal Stewart #HL-56" becomes
+    // fields: the year, card number and serial come out of it. After a scan,
+    // those override what the scan read and the rest (player, set, team) stays.
+    function typedCard(q,scanned){
+      let t=' '+String(q||'')+' ',out={};
+      let y=t.match(/\\s((?:19|20)\\d{2})(?:-\\d{2})?\\s/);if(y){out.year=y[1];t=t.replace(y[0],' ')}
+      let n=t.match(/\\s#\\s*([A-Za-z0-9][A-Za-z0-9-]*)\\s/);if(n){out.number=n[1];t=t.replace(n[0],' ')}
+      let sn=t.match(/\\s(\\d{0,4}\\/\\d{1,4})\\s/);if(sn){out.serial_number=sn[1];t=t.replace(sn[0],' ')}
+      let rest=t.replace(/\\s+/g,' ').trim();
+      if(scanned)return Object.assign({},scanned,out);
+      return Object.assign({player:rest||String(q||'').trim()},out);
+    }
+    // Resolves true once the card has left the outbox (saved with its photos),
+    // false if saving fails or takes longer than a minute.
+    async function cardReachedCloud(id){
+      let pending=()=>outbox.some(o=>String(o.cardId)===String(id));
+      for(let i=0;i<200&&pending();i++){
+        await flushOutbox().catch(()=>{});
+        if(!pending())break;
+        if(!flushing&&lastSyncError)return false;
+        await new Promise(r=>setTimeout(r,300));
+      }
+      return !pending();
+    }
     async function boughtShowCard(paid){
-      let c=show.card||{player:show.typed},id=crypto.randomUUID(),batchId=await ensureShowBatch();
+      let c=show.card||typedCard(show.typed,show.scanned),id=crypto.randomUUID(),batchId=await ensureShowBatch();
       let card={id,player:c.player||show.typed||'Unknown card',year:c.year||'',set:c.set||'',number:c.number||'—',parallel:show.chosen||c.parallel||'Base',
         sport:c.sport||'Other',grade:c.grade||'Raw',team:c.team||'Team not entered',initials:initialsFor(c.player||show.typed||'?'),color:colorFor(id),
         photo:show.photo,photoBack:show.photoBack||null,thumb:show.thumb,thumbBack:show.thumbBack||null,frontImagePath:null,backImagePath:null,frontThumbPath:null,backThumbPath:null,
         quantity:1,purchasePrice:paid,purchaseDate:todayISO(),container:'',section:'',slot:'',location:'',collectionStatus:'For sale',
-        notes:[c.serial_number?'Serial '+c.serial_number:'',show.typed&&!show.card?'Added from Show mode search: '+show.typed:''].filter(Boolean).join('\\n'),
+        notes:[c.serial_number?'Serial '+c.serial_number:'',show.typed&&!show.card&&!show.scanned?'Added from Show mode search: '+show.typed:''].filter(Boolean).join('\\n'),
         shared:false,createdAt:new Date().toISOString(),currentValue:0,batchId:batchId||undefined};
       customCards=[card].concat(customCards);persistDeviceCards();cards=buildCards();if(session)queueSave(card);
       show.spent+=paid;
-      await logShowLookup('bought',paid,id);
+      // The lookup row points at the card, so it is sent once the card (and its
+      // photos) have reached the cloud. That happens in the background: the
+      // next card can be snapped straight away.
+      let saved=session?cardReachedCloud(id):Promise.resolve(false);
+      logShowLookup('bought',paid,id,saved);
     }
     async function loadShowDay(){
       try{
@@ -2449,14 +2478,19 @@ return `<!doctype html>
       await loadShowDay();
       paintShow();
       $('#snapInput').onchange=e=>{let fs=e.target.files||[],f=fs[0],b=fs[1];e.target.value='';snapShowCard(f,b)};
-      $('#showSearch').onsubmit=e=>{e.preventDefault();let q=$('#showQuery').value.trim();if(!q)return;let keep=q;resetShow();show.typed=keep;$('#showQuery').value=keep;show.ctl=new AbortController();priceShowCard()};
+      // A typed lookup after a scan (Wrong? Edit) is a correction of the same
+      // card: it keeps the photos and what the scan read, so Bought saves both.
+      $('#showSearch').onsubmit=e=>{e.preventDefault();let q=$('#showQuery').value.trim();if(!q)return;
+        let keep={photo:show.photo,thumb:show.thumb,photoBack:show.photoBack,thumbBack:show.thumbBack,scanned:show.card||show.scanned};
+        if(show.phase==='needback'||show.phase==='scanning')keep={};
+        resetShow();Object.assign(show,keep);show.typed=q;$('#showQuery').value=q;show.ctl=new AbortController();priceShowCard()};
       $('#showPass').onclick=async()=>{let had=show.card||show.typed;if(show.ctl)try{show.ctl.abort()}catch(e){}if(had)await logShowLookup('passed');resetShow()};
       $('#showBought').onclick=()=>{let f=$('#boughtForm');f.classList.remove('hidden');let rows=readingPrices().filter(x=>x.mb);$('#boughtPrice').placeholder=rows.length?'Max was '+money(Math.min(...rows.map(x=>x.mb.maxBuy))):'What you paid';$('#boughtPrice').focus()};
       $('#boughtForm').onsubmit=async e=>{
         e.preventDefault();let paid=Number(String($('#boughtPrice').value).replace(/[$,]/g,''));
         if(!(paid>=0)||$('#boughtPrice').value.trim()===''){$('#showMessage').textContent='Enter what you paid.';return}
         let button=e.target.querySelector('button');button.disabled=true;
-        try{await boughtShowCard(paid);let name=show.card&&show.card.player||show.typed;resetShow();$('#showMessage').textContent='Added '+(name||'card')+' to today’s batch at '+money(paid)+'.';$('#showMessage').classList.add('reset-success')}
+        try{let name=show.card&&show.card.player||show.scanned&&show.scanned.player||show.typed;await boughtShowCard(paid);resetShow();$('#showMessage').textContent='Added '+(name||'card')+' to today’s batch at '+money(paid)+'.';$('#showMessage').classList.add('reset-success')}
         catch(err){$('#showMessage').textContent='That card could not be saved. Try again.';reportError('show-bought',err)}
         finally{button.disabled=false}
       };
